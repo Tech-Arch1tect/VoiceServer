@@ -158,9 +158,6 @@ func RegisterRoutes(params RegisterRoutesParams) {
 		admin.GET("/users/:id/roles", params.RBACHandler.ShowUserRoles)
 		admin.POST("/users/assign-role", params.RBACHandler.AssignRole)
 		admin.POST("/users/revoke-role", params.RBACHandler.RevokeRole)
-
-		// Role management
-		admin.GET("/roles", params.RBACHandler.ListRoles)
 	}
 
 	// JWT authentication api routes - for non-web clients (flutter)
@@ -218,9 +215,6 @@ func RegisterRoutes(params RegisterRoutesParams) {
 			apiAdmin.GET("/users/:id/roles", params.RBACAPIHandler.GetUserRoles)
 			apiAdmin.POST("/users/assign-role", params.RBACAPIHandler.AssignRole)
 			apiAdmin.POST("/users/revoke-role", params.RBACAPIHandler.RevokeRole)
-
-			// Role management
-			apiAdmin.GET("/roles", params.RBACAPIHandler.ListRoles)
 		}
 	}
 }

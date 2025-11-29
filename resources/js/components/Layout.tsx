@@ -19,12 +19,7 @@ export default function Layout({ children }: LayoutProps) {
 
   const navigation = [
     { name: 'Dashboard', href: '/' },
-    ...(isAdmin
-      ? [
-          { name: 'Users', href: '/admin/users' },
-          { name: 'Roles', href: '/admin/roles' },
-        ]
-      : []),
+    ...(isAdmin ? [{ name: 'Users', href: '/admin/users' }] : []),
   ];
 
   const handleLogout = () => {

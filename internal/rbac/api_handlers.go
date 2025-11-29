@@ -126,25 +126,6 @@ func (h *APIHandler) RevokeRole(c echo.Context) error {
 	})
 }
 
-func (h *APIHandler) ListRoles(c echo.Context) error {
-	var roles []models.Role
-	if err := h.db.Preload("Permissions").Find(&roles).Error; err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, map[string]string{
-			"error": "Failed to fetch roles",
-		})
-	}
-
-	// Convert to consistent DTO format
-	roleInfos := make([]dto.RoleWithPermissions, len(roles))
-	for i, role := range roles {
-		roleInfos[i] = dto.ConvertRoleToRoleWithPermissions(role)
-	}
-
-	return c.JSON(http.StatusOK, map[string]any{
-		"roles": roleInfos,
-	})
-}
-
 func (h *APIHandler) GetCurrentUserPermissions(c echo.Context) error {
 	user := jwtshared.GetCurrentUser(c)
 	if user == nil {

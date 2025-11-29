@@ -100,18 +100,6 @@ func (h *Handler) RevokeRole(c echo.Context) error {
 	return c.Redirect(http.StatusFound, "/admin/users/"+strconv.Itoa(int(req.UserID))+"/roles")
 }
 
-func (h *Handler) ListRoles(c echo.Context) error {
-	var roles []models.Role
-	if err := h.db.Preload("Permissions").Find(&roles).Error; err != nil {
-		return echo.NewHTTPError(http.StatusInternalServerError, "failed to fetch roles")
-	}
-
-	return h.inertiaSvc.Render(c, "Admin/Roles", map[string]any{
-		"title": "Role Management",
-		"roles": roles,
-	})
-}
-
 func NewRBACHandler(db *gorm.DB, inertiaSvc *inertia.Service, rbacSvc *Service) *Handler {
 	return NewHandler(db, inertiaSvc, rbacSvc)
 }

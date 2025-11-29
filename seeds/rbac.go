@@ -2,6 +2,7 @@ package seeds
 
 import (
 	"brx-starter-kit/models"
+
 	"gorm.io/gorm"
 )
 
@@ -25,7 +26,6 @@ func SeedRBACData(db *gorm.DB) error {
 	roles := []models.Role{
 		{Name: "admin", Description: "System administrator with full access"},
 		{Name: "user", Description: "Standard user with basic permissions"},
-		{Name: "moderator", Description: "Content moderator with limited admin access"},
 	}
 
 	for _, role := range roles {
@@ -60,21 +60,6 @@ func SeedRBACData(db *gorm.DB) error {
 			return err
 		}
 		if err := db.Model(&userRole).Association("Permissions").Replace(userPermissions); err != nil {
-			return err
-		}
-	}
-
-	var moderatorRole models.Role
-	if err := db.Where("name = ?", "moderator").Preload("Permissions").First(&moderatorRole).Error; err != nil {
-		return err
-	}
-
-	if len(moderatorRole.Permissions) == 0 {
-		var moderatorPermissions []models.Permission
-		if err := db.Where("name IN ?", []string{"users.read", "profile.read", "profile.update"}).Find(&moderatorPermissions).Error; err != nil {
-			return err
-		}
-		if err := db.Model(&moderatorRole).Association("Permissions").Replace(moderatorPermissions); err != nil {
 			return err
 		}
 	}
