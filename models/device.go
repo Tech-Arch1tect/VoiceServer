@@ -11,7 +11,6 @@ type Device struct {
 	Port          string `json:"port" gorm:"default:6053"`
 	EncryptionKey string `json:"-" gorm:"not null"`
 	Enabled       bool   `json:"enabled" gorm:"default:true"`
-	WakeWords     string `json:"wake_words" gorm:"default:ok nabu"`
 
 	STTProviderType string `json:"stt_provider_type"`
 	STTConfigID     *uint  `json:"stt_config_id"`

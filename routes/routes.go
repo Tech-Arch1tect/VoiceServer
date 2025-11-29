@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"brx-starter-kit/handlers"
+	"brx-starter-kit/internal/device"
 	"brx-starter-kit/internal/rbac"
 	"brx-starter-kit/internal/setup"
 
@@ -38,6 +39,7 @@ type RegisterRoutesParams struct {
 	RBACHandler    *rbac.Handler    `optional:"true"`
 	RBACAPIHandler *rbac.APIHandler `optional:"true"`
 	RBACMiddleware *rbac.Middleware `optional:"true"`
+	DeviceHandler  *device.Handler  `optional:"true"`
 	SetupHandler   *setup.Handler   `optional:"true"`
 	SessionManager *session.Manager
 	SessionService session.SessionService `optional:"true"`
@@ -158,6 +160,16 @@ func RegisterRoutes(params RegisterRoutesParams) {
 		admin.GET("/users/:id/roles", params.RBACHandler.ShowUserRoles)
 		admin.POST("/users/assign-role", params.RBACHandler.AssignRole)
 		admin.POST("/users/revoke-role", params.RBACHandler.RevokeRole)
+
+		// Device management
+		if params.DeviceHandler != nil {
+			admin.GET("/devices", params.DeviceHandler.ListDevices)
+			admin.GET("/devices/create", params.DeviceHandler.ShowCreateDevice)
+			admin.POST("/devices", params.DeviceHandler.CreateDevice)
+			admin.GET("/devices/:id/edit", params.DeviceHandler.ShowEditDevice)
+			admin.POST("/devices/:id", params.DeviceHandler.UpdateDevice)
+			admin.POST("/devices/:id/delete", params.DeviceHandler.DeleteDevice)
+		}
 	}
 
 	// JWT authentication api routes - for non-web clients (flutter)
