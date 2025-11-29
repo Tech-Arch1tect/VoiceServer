@@ -34,6 +34,9 @@ func main() {
 		WithMail().
 		WithDatabase(
 			&models.User{}, &models.Role{}, &models.Permission{},
+			&models.Device{},
+			&models.OpenAISTTConfig{}, &models.OpenAITTSConfig{},
+			&models.OpenAILLMConfig{}, &models.WebRTCVADConfig{},
 			&session.UserSession{}, &totp.TOTPSecret{}, &totp.UsedCode{},
 			&auth.PasswordResetToken{}, &auth.EmailVerificationToken{}, &auth.RememberMeToken{},
 			&revocation.RevokedToken{}, &refreshtoken.RefreshToken{},
