@@ -89,11 +89,14 @@ func (d *DeviceInstance) Address() string {
 	return fmt.Sprintf("%s:%d", d.Config.Host, d.Config.Port)
 }
 
+type DisconnectCallback func(deviceID string, err error)
+
 type Manager struct {
-	devices         map[string]*DeviceInstance
-	mu              sync.RWMutex
-	logger          *logging.Service
-	audioServerPort int
+	devices            map[string]*DeviceInstance
+	mu                 sync.RWMutex
+	logger             *logging.Service
+	audioServerPort    int
+	disconnectCallback DisconnectCallback
 }
 
 func New(logger *logging.Service) *Manager {
@@ -102,6 +105,10 @@ func New(logger *logging.Service) *Manager {
 		logger:          logger,
 		audioServerPort: 8765,
 	}
+}
+
+func (m *Manager) OnDisconnect(callback DisconnectCallback) {
+	m.disconnectCallback = callback
 }
 
 func (m *Manager) AddDevice(config DeviceConfig) error {
@@ -359,6 +366,10 @@ func (m *Manager) Connect(ctx context.Context, id string, providers ProviderConf
 		return fmt.Errorf("failed to subscribe: %w", err)
 	}
 
+	client.OnDisconnect(func(c *esphome.Client, disconnectErr error) {
+		m.handleDeviceDisconnect(device, disconnectErr)
+	})
+
 	device.mu.Lock()
 	device.State = DeviceStateConnected
 	device.Error = nil
@@ -369,6 +380,36 @@ func (m *Manager) Connect(ctx context.Context, id string, providers ProviderConf
 		zap.String("deviceID", id),
 		zap.String("address", device.Address()))
 	return nil
+}
+
+func (m *Manager) handleDeviceDisconnect(device *DeviceInstance, err error) {
+	device.mu.Lock()
+	if device.State != DeviceStateConnected {
+		device.mu.Unlock()
+		return
+	}
+
+	deviceID := device.Config.ID
+	device.State = DeviceStateDisconnected
+	device.Error = err
+	device.mu.Unlock()
+
+	m.logger.Warn("Device disconnected",
+		zap.String("deviceID", deviceID),
+		zap.String("name", device.Config.Name),
+		zap.Error(err))
+
+	if device.Pipeline != nil {
+		device.Pipeline.StopSession(true)
+	}
+
+	if device.audioServer != nil {
+		device.audioServer.Stop()
+	}
+
+	if m.disconnectCallback != nil {
+		m.disconnectCallback(deviceID, err)
+	}
 }
 
 func (m *Manager) handlePipelineEvent(device *DeviceInstance, event pipeline.Event) {

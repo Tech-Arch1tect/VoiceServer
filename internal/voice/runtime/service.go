@@ -43,8 +43,9 @@ type Service struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	mu            sync.RWMutex
-	reconnectInfo map[uint]*reconnectState
+	mu              sync.RWMutex
+	reconnectInfo   map[uint]*reconnectState
+	reconnectSignal chan uint
 }
 
 type reconnectState struct {
@@ -54,14 +55,23 @@ type reconnectState struct {
 }
 
 func NewService(db *gorm.DB, config Config, logger *logging.Service) *Service {
-	return &Service{
-		db:            db,
-		manager:       manager.New(logger),
-		factory:       factory.New(db, logger),
-		config:        config,
-		logger:        logger,
-		reconnectInfo: make(map[uint]*reconnectState),
+	mgr := manager.New(logger)
+
+	s := &Service{
+		db:              db,
+		manager:         mgr,
+		factory:         factory.New(db, logger),
+		config:          config,
+		logger:          logger,
+		reconnectInfo:   make(map[uint]*reconnectState),
+		reconnectSignal: make(chan uint, 10),
 	}
+
+	mgr.OnDisconnect(func(deviceID string, err error) {
+		s.handleDisconnect(deviceID, err)
+	})
+
+	return s
 }
 
 func (s *Service) Start(ctx context.Context) error {
@@ -137,8 +147,55 @@ func (s *Service) reconnectLoop() {
 			return
 		case <-ticker.C:
 			s.checkAndReconnect()
+		case deviceID := <-s.reconnectSignal:
+			s.logger.Info("Immediate reconnect triggered",
+				zap.Uint("deviceID", deviceID))
+			s.reconnectByID(deviceID)
 		}
 	}
+}
+
+func (s *Service) handleDisconnect(deviceID string, err error) {
+	s.logger.Warn("Device disconnect detected, scheduling reconnect",
+		zap.String("deviceID", deviceID),
+		zap.Error(err))
+
+	var id uint
+	if _, parseErr := fmt.Sscanf(deviceID, "%d", &id); parseErr == nil {
+		s.mu.Lock()
+		if state, exists := s.reconnectInfo[id]; exists {
+			state.tries = 0
+			state.disabled = false
+		}
+		s.mu.Unlock()
+
+		select {
+		case s.reconnectSignal <- id:
+		default:
+			s.logger.Warn("Reconnect signal channel full, will retry on next tick",
+				zap.Uint("deviceID", id))
+		}
+	}
+}
+
+func (s *Service) reconnectByID(deviceID uint) {
+	var device models.Device
+	if err := s.db.First(&device, deviceID).Error; err != nil {
+		s.logger.Error("Device not found for reconnect",
+			zap.Uint("deviceID", deviceID),
+			zap.Error(err))
+		return
+	}
+
+	if !device.Enabled {
+		s.logger.Info("Device disabled, skipping reconnect",
+			zap.Uint("deviceID", deviceID))
+		return
+	}
+
+	time.Sleep(2 * time.Second)
+
+	s.tryReconnect(device)
 }
 
 func (s *Service) checkAndReconnect() {

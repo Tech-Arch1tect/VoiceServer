@@ -30,6 +30,8 @@ type VoiceAudioHandler func(client *Client, data []byte)
 
 type AnnounceFinishedHandler func(client *Client, success bool)
 
+type DisconnectHandler func(client *Client, err error)
+
 type Client struct {
 	conn     *NoiseConnection
 	mu       sync.Mutex
@@ -40,6 +42,7 @@ type Client struct {
 	voiceStopHandler        VoiceStopHandler
 	voiceAudioHandler       VoiceAudioHandler
 	announceFinishedHandler AnnounceFinishedHandler
+	disconnectHandler       DisconnectHandler
 }
 
 func NewClient(config ClientConfig) (*Client, error) {
@@ -204,6 +207,14 @@ func (c *Client) SubscribeVoiceAssistant(
 }
 
 func (c *Client) messageLoop() {
+	var disconnectErr error
+
+	defer func() {
+		if c.disconnectHandler != nil {
+			c.disconnectHandler(c, disconnectErr)
+		}
+	}()
+
 	for {
 		select {
 		case <-c.stopChan:
@@ -214,13 +225,18 @@ func (c *Client) messageLoop() {
 		msgType, data, err := c.conn.ReadMessage()
 		if err != nil {
 			if c.logger != nil {
-				c.logger.Error("Error reading message", zap.Error(err))
+				c.logger.Error("Error reading message, connection lost", zap.Error(err))
 			}
+			disconnectErr = err
 			return
 		}
 
 		c.handleMessage(msgType, data)
 	}
+}
+
+func (c *Client) OnDisconnect(handler DisconnectHandler) {
+	c.disconnectHandler = handler
 }
 
 func (c *Client) handleMessage(msgType uint16, data []byte) {
