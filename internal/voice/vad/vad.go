@@ -1,6 +1,10 @@
 package vad
 
-import "time"
+import (
+	"time"
+
+	"github.com/tech-arch1tect/brx/services/logging"
+)
 
 type State int
 
@@ -47,7 +51,7 @@ type Config struct {
 	MinSpeechDuration time.Duration
 	MaxSpeechDuration time.Duration
 	SampleRate        int
-	Debug             bool
+	Logger            *logging.Service
 }
 
 func DefaultConfig() Config {
@@ -56,6 +60,5 @@ func DefaultConfig() Config {
 		MinSpeechDuration: 300 * time.Millisecond,
 		MaxSpeechDuration: 30 * time.Second,
 		SampleRate:        16000,
-		Debug:             false,
 	}
 }

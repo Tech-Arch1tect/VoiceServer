@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"time"
+
+	"github.com/tech-arch1tect/brx/services/logging"
+	"go.uber.org/zap"
 )
 
 type OpenAIConfig struct {
@@ -22,7 +24,7 @@ type OpenAIConfig struct {
 	MaxRetries  int               `json:"max_retries"`
 	RetryDelay  time.Duration     `json:"retry_delay"`
 	Headers     map[string]string `json:"headers,omitempty"`
-	Debug       bool              `json:"debug"`
+	Logger      *logging.Service
 }
 
 func DefaultOpenAIConfig() OpenAIConfig {
@@ -163,8 +165,8 @@ func (p *OpenAIProvider) Generate(ctx context.Context, messages []Message, opts 
 		return nil, fmt.Errorf("llm: failed to marshal request: %w", err)
 	}
 
-	if p.config.Debug {
-		log.Printf("[LLM] Request: %s", string(bodyBytes))
+	if p.config.Logger != nil {
+		p.config.Logger.Debug("LLM request", zap.String("body", string(bodyBytes)))
 	}
 
 	var resp *http.Response
@@ -196,9 +198,10 @@ func (p *OpenAIProvider) Generate(ctx context.Context, messages []Message, opts 
 		return nil, fmt.Errorf("llm: failed to read response: %w", err)
 	}
 
-	if p.config.Debug {
-		log.Printf("[LLM] Response status: %d", resp.StatusCode)
-		log.Printf("[LLM] Response body: %s", string(respBody))
+	if p.config.Logger != nil {
+		p.config.Logger.Debug("LLM response",
+			zap.Int("statusCode", resp.StatusCode),
+			zap.String("body", string(respBody)))
 	}
 
 	if resp.StatusCode != http.StatusOK {

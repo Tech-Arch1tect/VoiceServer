@@ -5,10 +5,10 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"log"
 	"sync"
 	"time"
 
+	"brx-starter-kit/internal/voice/audio"
 	"brx-starter-kit/internal/voice/esphome"
 	"brx-starter-kit/internal/voice/llm"
 	"brx-starter-kit/internal/voice/pipeline"
@@ -16,6 +16,9 @@ import (
 	"brx-starter-kit/internal/voice/tools"
 	"brx-starter-kit/internal/voice/tts"
 	"brx-starter-kit/internal/voice/vad"
+
+	"github.com/tech-arch1tect/brx/services/logging"
+	"go.uber.org/zap"
 )
 
 var (
@@ -67,16 +70,19 @@ type ProviderConfig struct {
 }
 
 type DeviceInstance struct {
-	Config   DeviceConfig
-	State    DeviceState
-	Error    error
-	Client   *esphome.Client
-	Pipeline *pipeline.Pipeline
+	Config      DeviceConfig
+	State       DeviceState
+	Error       error
+	Client      *esphome.Client
+	Pipeline    *pipeline.Pipeline
+	ttsProvider tts.Provider
+	audioServer *audio.Server
 
 	mu            sync.Mutex
 	ctx           context.Context
 	cancel        context.CancelFunc
 	lastConnected time.Time
+	wg            sync.WaitGroup
 }
 
 func (d *DeviceInstance) Address() string {
@@ -84,15 +90,17 @@ func (d *DeviceInstance) Address() string {
 }
 
 type Manager struct {
-	devices map[string]*DeviceInstance
-	mu      sync.RWMutex
-	debug   bool
+	devices         map[string]*DeviceInstance
+	mu              sync.RWMutex
+	logger          *logging.Service
+	audioServerPort int
 }
 
-func New(debug bool) *Manager {
+func New(logger *logging.Service) *Manager {
 	return &Manager{
-		devices: make(map[string]*DeviceInstance),
-		debug:   debug,
+		devices:         make(map[string]*DeviceInstance),
+		logger:          logger,
+		audioServerPort: 8765,
 	}
 }
 
@@ -109,7 +117,11 @@ func (m *Manager) AddDevice(config DeviceConfig) error {
 		State:  DeviceStateDisconnected,
 	}
 
-	m.debugLog("Added device %s (%s)", config.ID, config.Name)
+	m.logger.Info("Added device",
+		zap.String("deviceID", config.ID),
+		zap.String("name", config.Name),
+		zap.String("host", config.Host),
+		zap.Int("port", config.Port))
 	return nil
 }
 
@@ -131,7 +143,7 @@ func (m *Manager) UpdateDevice(config DeviceConfig) error {
 		device.Config = config
 	}
 
-	m.debugLog("Updated device %s", config.ID)
+	m.logger.Info("Updated device", zap.String("deviceID", config.ID))
 	return nil
 }
 
@@ -149,7 +161,7 @@ func (m *Manager) RemoveDevice(id string) error {
 		m.disconnectDevice(device)
 	}
 
-	m.debugLog("Removed device %s", id)
+	m.logger.Info("Removed device", zap.String("deviceID", id))
 	return nil
 }
 
@@ -176,25 +188,33 @@ func (m *Manager) ListDevices() []*DeviceInstance {
 }
 
 func (m *Manager) Connect(ctx context.Context, id string, providers ProviderConfig) error {
+	m.logger.Info("Manager.Connect called", zap.String("deviceID", id))
+
 	m.mu.RLock()
 	device, exists := m.devices[id]
 	m.mu.RUnlock()
 
 	if !exists {
+		m.logger.Error("Device not found in manager", zap.String("deviceID", id))
 		return ErrDeviceNotFound
 	}
 
 	device.mu.Lock()
 	if device.State == DeviceStateConnected {
 		device.mu.Unlock()
+		m.logger.Warn("Device already connected", zap.String("deviceID", id))
 		return ErrAlreadyConnected
 	}
 	device.State = DeviceStateConnecting
 	device.ctx, device.cancel = context.WithCancel(ctx)
 	device.mu.Unlock()
 
+	m.logger.Info("Decoding encryption key", zap.String("deviceID", id))
 	psk, err := m.decodeEncryptionKey(device.Config.EncryptionKey)
 	if err != nil {
+		m.logger.Error("Invalid encryption key",
+			zap.String("deviceID", id),
+			zap.Error(err))
 		device.mu.Lock()
 		device.State = DeviceStateError
 		device.Error = err
@@ -202,14 +222,41 @@ func (m *Manager) Connect(ctx context.Context, id string, providers ProviderConf
 		return fmt.Errorf("invalid encryption key: %w", err)
 	}
 
+	m.logger.Info("Starting audio server",
+		zap.String("deviceID", id),
+		zap.Int("port", m.audioServerPort))
+	audioServer := audio.NewServer(m.audioServerPort, "", m.logger)
+	if err := audioServer.Start(); err != nil {
+		m.logger.Error("Failed to start audio server",
+			zap.String("deviceID", id),
+			zap.Error(err))
+		device.mu.Lock()
+		device.State = DeviceStateError
+		device.Error = err
+		device.mu.Unlock()
+		return fmt.Errorf("failed to start audio server: %w", err)
+	}
+	m.audioServerPort++
+
+	m.logger.Info("Audio server started",
+		zap.String("deviceID", id),
+		zap.String("url", audioServer.URL()))
+
+	m.logger.Info("Creating ESPHome client",
+		zap.String("deviceID", id),
+		zap.String("address", device.Address()))
 	clientConfig := esphome.ClientConfig{
 		Address: device.Address(),
 		PSK:     psk,
-		Debug:   device.Config.Debug || m.debug,
+		Logger:  m.logger,
 	}
 
 	client, err := esphome.NewClient(clientConfig)
 	if err != nil {
+		m.logger.Error("Failed to connect to ESPHome",
+			zap.String("deviceID", id),
+			zap.Error(err))
+		audioServer.Stop()
 		device.mu.Lock()
 		device.State = DeviceStateError
 		device.Error = err
@@ -217,6 +264,9 @@ func (m *Manager) Connect(ctx context.Context, id string, providers ProviderConf
 		return fmt.Errorf("failed to connect: %w", err)
 	}
 
+	m.logger.Info("Creating pipeline",
+		zap.String("deviceID", id),
+		zap.Int("systemPromptLength", len(device.Config.SystemPrompt)))
 	pipe := pipeline.New(pipeline.Config{
 		SystemPrompt:     device.Config.SystemPrompt,
 		MaxToolCalls:     5,
@@ -224,7 +274,7 @@ func (m *Manager) Connect(ctx context.Context, id string, providers ProviderConf
 		AudioChannels:    1,
 		AudioBitDepth:    16,
 		MaxConversations: 10,
-		Debug:            device.Config.Debug || m.debug,
+		Logger:           m.logger,
 	})
 
 	if providers.VADDetector != nil {
@@ -243,30 +293,62 @@ func (m *Manager) Connect(ctx context.Context, id string, providers ProviderConf
 		pipe.SetTools(providers.ToolRegistry)
 	}
 
-	pipe.SetAudioHandler(func(data []byte, end bool) error {
-		return client.SendVoiceAssistantAudio(data, end)
+	device.mu.Lock()
+	device.Client = client
+	device.Pipeline = pipe
+	device.ttsProvider = providers.TTSProvider
+	device.audioServer = audioServer
+	device.mu.Unlock()
+
+	pipe.SetEventHandler(func(event pipeline.Event) {
+		m.handlePipelineEvent(device, event)
 	})
 
+	pipe.SetSpeakFunc(func(text string, startListening bool) error {
+		return m.speak(device, text, startListening)
+	})
+
+	m.logger.Info("Subscribing to voice assistant", zap.String("deviceID", id))
 	err = client.SubscribeVoiceAssistant(
 		func(c *esphome.Client, conversationID string, flags uint32, wakeWordPhrase string) int {
-			m.debugLog("Device %s: Voice start (conversation=%s, wake=%s)", id, conversationID, wakeWordPhrase)
-			if err := pipe.Start(device.ctx); err != nil {
-				log.Printf("[Manager] Failed to start pipeline for %s: %v", id, err)
-				return 0
-			}
-			c.SendVoiceAssistantEvent(esphome.VoiceAssistantSTTStart, nil)
+			m.logger.Info("Voice assistant start",
+				zap.String("deviceID", id),
+				zap.String("conversationID", conversationID),
+				zap.String("wakeWord", wakeWordPhrase),
+				zap.Uint32("flags", flags))
+			pipe.StartSession(conversationID, wakeWordPhrase)
 			return 0
 		},
 		func(c *esphome.Client, abort bool) {
-			m.debugLog("Device %s: Voice stop (abort=%v)", id, abort)
-			pipe.Stop()
+			m.logger.Info("Voice assistant stop",
+				zap.String("deviceID", id),
+				zap.Bool("abort", abort))
+			pipe.StopSession(abort)
 		},
 		func(c *esphome.Client, data []byte) {
-			pipe.ProcessAudio(data)
+			if pipe.ProcessAudio(data) {
+				m.logger.Info("Speech ended, processing pipeline",
+					zap.String("deviceID", id),
+					zap.Int("audioBytes", len(data)))
+				device.wg.Add(1)
+				go func() {
+					defer device.wg.Done()
+					_, err := pipe.ProcessPipeline(device.ctx)
+					if err != nil {
+						m.logger.Error("Pipeline processing error",
+							zap.String("deviceID", id),
+							zap.Error(err))
+					}
+				}()
+			}
 		},
 	)
 	if err != nil {
+		m.logger.Error("Failed to subscribe to voice assistant",
+			zap.String("deviceID", id),
+			zap.Error(err))
 		client.Close()
+		audioServer.Stop()
 		device.mu.Lock()
 		device.State = DeviceStateError
 		device.Error = err
@@ -275,15 +357,137 @@ func (m *Manager) Connect(ctx context.Context, id string, providers ProviderConf
 	}
 
 	device.mu.Lock()
-	device.Client = client
-	device.Pipeline = pipe
 	device.State = DeviceStateConnected
 	device.Error = nil
 	device.lastConnected = time.Now()
 	device.mu.Unlock()
 
-	m.debugLog("Connected to device %s at %s", id, device.Address())
+	m.logger.Info("Device connected successfully",
+		zap.String("deviceID", id),
+		zap.String("address", device.Address()))
 	return nil
+}
+
+func (m *Manager) handlePipelineEvent(device *DeviceInstance, event pipeline.Event) {
+	device.mu.Lock()
+	client := device.Client
+	device.mu.Unlock()
+
+	if client == nil {
+		return
+	}
+
+	m.logger.Debug("Pipeline event",
+		zap.String("deviceID", device.Config.ID),
+		zap.String("stage", string(event.Stage)),
+		zap.Any("data", event.Data))
+
+	switch event.Stage {
+	case pipeline.StageListening:
+		if event.Data != nil {
+			if _, ok := event.Data["session_id"]; ok {
+				m.logger.Info("Sending VoiceAssistantRunStart and STTStart",
+					zap.String("deviceID", device.Config.ID))
+				client.SendVoiceAssistantEvent(esphome.VoiceAssistantRunStart, nil)
+				client.SendVoiceAssistantEvent(esphome.VoiceAssistantSTTStart, nil)
+			}
+		}
+
+	case pipeline.StageThinking:
+		if event.Data != nil {
+			if text, ok := event.Data["text"]; ok {
+				m.logger.Info("Sending VoiceAssistantSTTEnd",
+					zap.String("deviceID", device.Config.ID),
+					zap.String("text", text))
+				client.SendVoiceAssistantEvent(esphome.VoiceAssistantSTTEnd, map[string]string{
+					"text": text,
+				})
+			}
+		}
+		m.logger.Info("Sending VoiceAssistantIntentStart",
+			zap.String("deviceID", device.Config.ID))
+		client.SendVoiceAssistantEvent(esphome.VoiceAssistantIntentStart, nil)
+
+	case pipeline.StageSpeaking:
+		if event.Data != nil {
+			if response, ok := event.Data["response"]; ok {
+				m.logger.Info("Sending VoiceAssistantIntentEnd",
+					zap.String("deviceID", device.Config.ID),
+					zap.String("response", response))
+				client.SendVoiceAssistantEvent(esphome.VoiceAssistantIntentEnd, map[string]string{
+					"response": response,
+				})
+			}
+		}
+
+	case pipeline.StageIdle:
+		if event.Data != nil {
+			if _, ok := event.Data["response"]; ok {
+				m.logger.Info("Sending VoiceAssistantRunEnd",
+					zap.String("deviceID", device.Config.ID))
+				client.SendVoiceAssistantEvent(esphome.VoiceAssistantRunEnd, nil)
+			}
+		}
+	}
+}
+
+func (m *Manager) speak(device *DeviceInstance, text string, startConversation bool) error {
+	device.mu.Lock()
+	ttsProvider := device.ttsProvider
+	audioServer := device.audioServer
+	client := device.Client
+	device.mu.Unlock()
+
+	if ttsProvider == nil || audioServer == nil || client == nil {
+		m.logger.Error("Device not properly configured for speech",
+			zap.String("deviceID", device.Config.ID),
+			zap.Bool("hasTTS", ttsProvider != nil),
+			zap.Bool("hasAudioServer", audioServer != nil),
+			zap.Bool("hasClient", client != nil))
+		return errors.New("device not properly configured for speech")
+	}
+
+	m.logger.Info("Synthesizing speech",
+		zap.String("deviceID", device.Config.ID),
+		zap.Int("textLength", len(text)))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	ttsResult, err := ttsProvider.Synthesize(ctx, text, tts.Options{
+		Format: "wav",
+	})
+	if err != nil {
+		m.logger.Error("TTS synthesis failed",
+			zap.String("deviceID", device.Config.ID),
+			zap.Error(err))
+		return fmt.Errorf("TTS synthesis failed: %w", err)
+	}
+
+	m.logger.Info("TTS generated audio",
+		zap.String("deviceID", device.Config.ID),
+		zap.Int("wavBytes", len(ttsResult.Audio)))
+
+	flacData, err := audio.EncodeToFLAC(ttsResult.Audio)
+	if err != nil {
+		m.logger.Error("FLAC encoding failed",
+			zap.String("deviceID", device.Config.ID),
+			zap.Error(err))
+		return fmt.Errorf("FLAC encoding failed: %w", err)
+	}
+
+	m.logger.Info("Encoded to FLAC",
+		zap.String("deviceID", device.Config.ID),
+		zap.Int("flacBytes", len(flacData)))
+
+	audioServer.SetAudio(flacData)
+
+	m.logger.Info("Sending announce",
+		zap.String("deviceID", device.Config.ID),
+		zap.String("url", audioServer.URL()),
+		zap.Bool("startConversation", startConversation))
+
+	return client.SendAnnounce(audioServer.URL(), "", startConversation)
 }
 
 func (m *Manager) Disconnect(id string) error {
@@ -300,6 +504,8 @@ func (m *Manager) Disconnect(id string) error {
 }
 
 func (m *Manager) disconnectDevice(device *DeviceInstance) {
+	m.logger.Info("Disconnecting device", zap.String("deviceID", device.Config.ID))
+
 	device.mu.Lock()
 	defer device.mu.Unlock()
 
@@ -307,8 +513,10 @@ func (m *Manager) disconnectDevice(device *DeviceInstance) {
 		device.cancel()
 	}
 
+	device.wg.Wait()
+
 	if device.Pipeline != nil {
-		device.Pipeline.Stop()
+		device.Pipeline.StopSession(true)
 		device.Pipeline = nil
 	}
 
@@ -317,10 +525,15 @@ func (m *Manager) disconnectDevice(device *DeviceInstance) {
 		device.Client = nil
 	}
 
+	if device.audioServer != nil {
+		device.audioServer.Stop()
+		device.audioServer = nil
+	}
+
 	device.State = DeviceStateDisconnected
 	device.Error = nil
 
-	m.debugLog("Disconnected device %s", device.Config.ID)
+	m.logger.Info("Device disconnected", zap.String("deviceID", device.Config.ID))
 }
 
 func (m *Manager) Speak(id string, text string) error {
@@ -333,14 +546,13 @@ func (m *Manager) Speak(id string, text string) error {
 	}
 
 	device.mu.Lock()
-	if device.State != DeviceStateConnected || device.Pipeline == nil {
+	if device.State != DeviceStateConnected {
 		device.mu.Unlock()
 		return ErrDeviceNotConnected
 	}
-	pipe := device.Pipeline
 	device.mu.Unlock()
 
-	return pipe.Speak(text)
+	return m.speak(device, text, false)
 }
 
 func (m *Manager) Announce(id string, text string, startConversation bool) error {
@@ -353,17 +565,17 @@ func (m *Manager) Announce(id string, text string, startConversation bool) error
 	}
 
 	device.mu.Lock()
-	if device.State != DeviceStateConnected || device.Client == nil {
+	if device.State != DeviceStateConnected {
 		device.mu.Unlock()
 		return ErrDeviceNotConnected
 	}
-	client := device.Client
 	device.mu.Unlock()
 
-	return client.SendAnnounce("", text, startConversation)
+	return m.speak(device, text, startConversation)
 }
 
 func (m *Manager) Close() {
+	m.logger.Info("Closing manager")
 	m.mu.Lock()
 	devices := make([]*DeviceInstance, 0, len(m.devices))
 	for _, d := range m.devices {
@@ -375,7 +587,7 @@ func (m *Manager) Close() {
 		m.disconnectDevice(device)
 	}
 
-	m.debugLog("Manager closed")
+	m.logger.Info("Manager closed")
 }
 
 func (m *Manager) decodeEncryptionKey(key string) ([]byte, error) {
@@ -383,10 +595,4 @@ func (m *Manager) decodeEncryptionKey(key string) ([]byte, error) {
 		return nil, errors.New("encryption key is required")
 	}
 	return base64.StdEncoding.DecodeString(key)
-}
-
-func (m *Manager) debugLog(format string, args ...any) {
-	if m.debug {
-		log.Printf("[Manager] "+format, args...)
-	}
 }

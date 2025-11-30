@@ -2,10 +2,12 @@ package esphome
 
 import (
 	"fmt"
-	"log"
 	"net"
 	"sync"
 	"time"
+
+	"github.com/tech-arch1tect/brx/services/logging"
+	"go.uber.org/zap"
 )
 
 const (
@@ -17,7 +19,7 @@ const (
 type ClientConfig struct {
 	Address string
 	PSK     []byte
-	Debug   bool
+	Logger  *logging.Service
 }
 
 type VoiceStartHandler func(client *Client, conversationID string, flags uint32, wakeWordPhrase string) int
@@ -32,7 +34,7 @@ type Client struct {
 	conn     *NoiseConnection
 	mu       sync.Mutex
 	stopChan chan struct{}
-	debug    bool
+	logger   *logging.Service
 
 	voiceStartHandler       VoiceStartHandler
 	voiceStopHandler        VoiceStopHandler
@@ -40,19 +42,21 @@ type Client struct {
 	announceFinishedHandler AnnounceFinishedHandler
 }
 
-func (c *Client) debugLog(format string, args ...any) {
-	if c.debug {
-		log.Printf("[ESPHome] "+format, args...)
-	}
-}
-
 func NewClient(config ClientConfig) (*Client, error) {
+	if config.Logger != nil {
+		config.Logger.Info("Connecting to ESPHome device", zap.String("address", config.Address))
+	}
+
 	conn, err := net.DialTimeout("tcp", config.Address, 10*time.Second)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect: %w", err)
 	}
 
-	noiseConn, err := NewNoiseConnection(conn, config.PSK, config.Debug)
+	if config.Logger != nil {
+		config.Logger.Info("TCP connection established, performing noise handshake")
+	}
+
+	noiseConn, err := NewNoiseConnection(conn, config.PSK, config.Logger)
 	if err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("noise handshake failed: %w", err)
@@ -61,7 +65,11 @@ func NewClient(config ClientConfig) (*Client, error) {
 	client := &Client{
 		conn:     noiseConn,
 		stopChan: make(chan struct{}),
-		debug:    config.Debug,
+		logger:   config.Logger,
+	}
+
+	if config.Logger != nil {
+		config.Logger.Info("Noise handshake complete, sending hello")
 	}
 
 	if err := client.hello(); err != nil {
@@ -74,6 +82,10 @@ func NewClient(config ClientConfig) (*Client, error) {
 		return nil, fmt.Errorf("authenticate failed: %w", err)
 	}
 
+	if config.Logger != nil {
+		config.Logger.Info("ESPHome client connected successfully")
+	}
+
 	return client, nil
 }
 
@@ -84,18 +96,24 @@ func (c *Client) hello() error {
 		APIVersionMinor: apiVersionMinor,
 	}
 
-	c.debugLog("Sending HelloRequest")
+	if c.logger != nil {
+		c.logger.Debug("Sending HelloRequest")
+	}
 	if err := c.conn.SendMessage(MsgHelloRequest, req.Encode()); err != nil {
 		return fmt.Errorf("failed to send hello: %w", err)
 	}
 
-	c.debugLog("Waiting for HelloResponse")
+	if c.logger != nil {
+		c.logger.Debug("Waiting for HelloResponse")
+	}
 	msgType, data, err := c.conn.ReadMessage()
 	if err != nil {
 		return fmt.Errorf("failed to read hello response: %w", err)
 	}
 
-	c.debugLog("Received message type %d", msgType)
+	if c.logger != nil {
+		c.logger.Debug("Received message", zap.Uint16("msgType", msgType))
+	}
 	if msgType != MsgHelloResponse {
 		return fmt.Errorf("unexpected message type: %d (expected %d)", msgType, MsgHelloResponse)
 	}
@@ -105,7 +123,12 @@ func (c *Client) hello() error {
 		return fmt.Errorf("failed to decode hello response: %w", err)
 	}
 
-	log.Printf("Hello response: %s (API v%d.%d)", resp.ServerInfo, resp.APIVersionMajor, resp.APIVersionMinor)
+	if c.logger != nil {
+		c.logger.Info("Hello response received",
+			zap.String("serverInfo", resp.ServerInfo),
+			zap.Uint32("apiVersionMajor", resp.APIVersionMajor),
+			zap.Uint32("apiVersionMinor", resp.APIVersionMinor))
+	}
 	return nil
 }
 
@@ -113,12 +136,18 @@ func (c *Client) authenticate() error {
 	req := &AuthenticationRequest{}
 	encoded := req.Encode()
 
-	c.debugLog("Sending AuthenticationRequest (type=%d, %d bytes payload)", MsgAuthenticationRequest, len(encoded))
+	if c.logger != nil {
+		c.logger.Debug("Sending AuthenticationRequest",
+			zap.Uint16("msgType", MsgAuthenticationRequest),
+			zap.Int("payloadBytes", len(encoded)))
+	}
 	if err := c.conn.SendMessage(MsgAuthenticationRequest, encoded); err != nil {
 		return fmt.Errorf("failed to send authentication: %w", err)
 	}
 
-	c.debugLog("Authentication sent (not waiting for response with encryption)")
+	if c.logger != nil {
+		c.logger.Debug("Authentication sent (not waiting for response with encryption)")
+	}
 	return nil
 }
 
@@ -184,7 +213,9 @@ func (c *Client) messageLoop() {
 
 		msgType, data, err := c.conn.ReadMessage()
 		if err != nil {
-			log.Printf("Error reading message: %v", err)
+			if c.logger != nil {
+				c.logger.Error("Error reading message", zap.Error(err))
+			}
 			return
 		}
 
@@ -193,7 +224,11 @@ func (c *Client) messageLoop() {
 }
 
 func (c *Client) handleMessage(msgType uint16, data []byte) {
-	c.debugLog("Received message type %d (%d bytes)", msgType, len(data))
+	if c.logger != nil {
+		c.logger.Debug("Received message",
+			zap.Uint16("msgType", msgType),
+			zap.Int("dataBytes", len(data)))
+	}
 
 	switch msgType {
 	case MsgPingRequest:
@@ -204,8 +239,18 @@ func (c *Client) handleMessage(msgType uint16, data []byte) {
 	case MsgVoiceAssistantRequest:
 		req := &VoiceAssistantRequest{}
 		if err := req.Decode(data); err != nil {
-			log.Printf("Failed to decode voice assistant request: %v", err)
+			if c.logger != nil {
+				c.logger.Error("Failed to decode voice assistant request", zap.Error(err))
+			}
 			return
+		}
+
+		if c.logger != nil {
+			c.logger.Info("Voice assistant request",
+				zap.Bool("start", req.Start),
+				zap.String("conversationID", req.ConversationID),
+				zap.String("wakeWordPhrase", req.WakeWordPhrase),
+				zap.Uint32("flags", req.Flags))
 		}
 
 		if req.Start {
@@ -230,7 +275,9 @@ func (c *Client) handleMessage(msgType uint16, data []byte) {
 	case MsgVoiceAssistantAudio:
 		audio := &VoiceAssistantAudio{}
 		if err := audio.Decode(data); err != nil {
-			log.Printf("Failed to decode voice assistant audio: %v", err)
+			if c.logger != nil {
+				c.logger.Error("Failed to decode voice assistant audio", zap.Error(err))
+			}
 			return
 		}
 
@@ -241,21 +288,31 @@ func (c *Client) handleMessage(msgType uint16, data []byte) {
 	case MsgVoiceAssistantAnnounceFinished:
 		finished := &VoiceAssistantAnnounceFinished{}
 		if err := finished.Decode(data); err != nil {
-			log.Printf("Failed to decode announce finished: %v", err)
+			if c.logger != nil {
+				c.logger.Error("Failed to decode announce finished", zap.Error(err))
+			}
 			return
 		}
 
-		log.Printf("    [Announce] Finished (success=%v)", finished.Success)
+		if c.logger != nil {
+			c.logger.Info("Announce finished", zap.Bool("success", finished.Success))
+		}
 		if c.announceFinishedHandler != nil {
 			c.announceFinishedHandler(c, finished.Success)
 		}
 
 	case MsgDisconnectRequest:
-		log.Println("Device requested disconnect")
+		if c.logger != nil {
+			c.logger.Info("Device requested disconnect")
+		}
 		c.Close()
 
 	default:
-		c.debugLog("Unhandled message type %d (%d bytes)", msgType, len(data))
+		if c.logger != nil {
+			c.logger.Debug("Unhandled message type",
+				zap.Uint16("msgType", msgType),
+				zap.Int("dataBytes", len(data)))
+		}
 	}
 }
 
@@ -301,8 +358,13 @@ func (c *Client) SendAnnounce(mediaID string, text string, startConversation boo
 	}
 
 	encoded := req.Encode()
-	c.debugLog("Sending announce request: mediaID=%s, text=%q, startConversation=%v, encoded=%d bytes",
-		mediaID, text, startConversation, len(encoded))
+	if c.logger != nil {
+		c.logger.Info("Sending announce request",
+			zap.String("mediaID", mediaID),
+			zap.String("text", text),
+			zap.Bool("startConversation", startConversation),
+			zap.Int("encodedBytes", len(encoded)))
+	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -3,7 +3,6 @@ package runtime
 import (
 	"context"
 	"fmt"
-	"log"
 	"strconv"
 	"sync"
 	"time"
@@ -12,6 +11,8 @@ import (
 	"brx-starter-kit/internal/voice/manager"
 	"brx-starter-kit/models"
 
+	"github.com/tech-arch1tect/brx/services/logging"
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
 
@@ -36,6 +37,7 @@ type Service struct {
 	manager *manager.Manager
 	factory *factory.Factory
 	config  Config
+	logger  *logging.Service
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -51,12 +53,13 @@ type reconnectState struct {
 	disabled bool
 }
 
-func NewService(db *gorm.DB, config Config) *Service {
+func NewService(db *gorm.DB, config Config, logger *logging.Service) *Service {
 	return &Service{
 		db:            db,
-		manager:       manager.New(config.Debug),
-		factory:       factory.New(db, config.Debug),
+		manager:       manager.New(logger),
+		factory:       factory.New(db, logger),
 		config:        config,
+		logger:        logger,
 		reconnectInfo: make(map[uint]*reconnectState),
 	}
 }
@@ -64,37 +67,59 @@ func NewService(db *gorm.DB, config Config) *Service {
 func (s *Service) Start(ctx context.Context) error {
 	s.ctx, s.cancel = context.WithCancel(ctx)
 
+	s.logger.Info("Starting voice runtime service",
+		zap.Bool("debug", s.config.Debug),
+		zap.Bool("autoConnect", s.config.AutoConnect),
+		zap.Duration("reconnectInterval", s.config.ReconnectInterval))
+
 	if s.config.AutoConnect {
+		s.logger.Info("Auto-connect enabled, connecting to enabled devices...")
 		if err := s.connectEnabledDevices(); err != nil {
-			s.debugLog("Error during initial connect: %v", err)
+			s.logger.Error("Error during initial connect", zap.Error(err))
 		}
 	}
 
 	s.wg.Add(1)
 	go s.reconnectLoop()
 
-	s.debugLog("Voice runtime service started")
+	s.logger.Info("Voice runtime service started")
 	return nil
 }
 
 func (s *Service) Stop() {
+	s.logger.Info("Stopping voice runtime service...")
 	if s.cancel != nil {
 		s.cancel()
 	}
 	s.wg.Wait()
 	s.manager.Close()
-	s.debugLog("Voice runtime service stopped")
+	s.logger.Info("Voice runtime service stopped")
 }
 
 func (s *Service) connectEnabledDevices() error {
 	var devices []models.Device
 	if err := s.db.Where("enabled = ?", true).Find(&devices).Error; err != nil {
+		s.logger.Error("Failed to query enabled devices", zap.Error(err))
 		return err
 	}
 
+	s.logger.Info("Found enabled devices", zap.Int("count", len(devices)))
+
 	for _, device := range devices {
+		s.logger.Info("Connecting to device",
+			zap.Uint("deviceID", device.ID),
+			zap.String("name", device.Name),
+			zap.String("host", device.Host),
+			zap.String("port", device.Port))
 		if err := s.Connect(s.ctx, device.ID); err != nil {
-			s.debugLog("Failed to connect device %d (%s): %v", device.ID, device.Name, err)
+			s.logger.Error("Failed to connect device",
+				zap.Uint("deviceID", device.ID),
+				zap.String("name", device.Name),
+				zap.Error(err))
+		} else {
+			s.logger.Info("Successfully connected to device",
+				zap.Uint("deviceID", device.ID),
+				zap.String("name", device.Name))
 		}
 	}
 	return nil
@@ -119,7 +144,7 @@ func (s *Service) reconnectLoop() {
 func (s *Service) checkAndReconnect() {
 	var devices []models.Device
 	if err := s.db.Where("enabled = ?", true).Find(&devices).Error; err != nil {
-		s.debugLog("Failed to fetch enabled devices: %v", err)
+		s.logger.Error("Failed to fetch enabled devices for reconnect", zap.Error(err))
 		return
 	}
 
@@ -133,6 +158,9 @@ func (s *Service) checkAndReconnect() {
 		}
 
 		if dev.State == manager.DeviceStateError || dev.State == manager.DeviceStateDisconnected {
+			s.logger.Debug("Device needs reconnect",
+				zap.String("deviceID", id),
+				zap.String("state", dev.State.String()))
 			s.tryReconnect(device)
 		}
 	}
@@ -152,7 +180,10 @@ func (s *Service) tryReconnect(device models.Device) {
 	}
 
 	if s.config.MaxReconnectTries > 0 && state.tries >= s.config.MaxReconnectTries {
-		s.debugLog("Device %d (%s) exceeded max reconnect tries", device.ID, device.Name)
+		s.logger.Warn("Device exceeded max reconnect tries",
+			zap.Uint("deviceID", device.ID),
+			zap.String("name", device.Name),
+			zap.Int("maxTries", s.config.MaxReconnectTries))
 		state.disabled = true
 		s.mu.Unlock()
 		return
@@ -162,40 +193,83 @@ func (s *Service) tryReconnect(device models.Device) {
 	state.lastTry = time.Now()
 	s.mu.Unlock()
 
-	s.debugLog("Attempting reconnect for device %d (%s), attempt %d", device.ID, device.Name, state.tries)
+	s.logger.Info("Attempting reconnect",
+		zap.Uint("deviceID", device.ID),
+		zap.String("name", device.Name),
+		zap.Int("attempt", state.tries))
 
 	if err := s.Connect(s.ctx, device.ID); err != nil {
-		s.debugLog("Reconnect failed for device %d: %v", device.ID, err)
+		s.logger.Error("Reconnect failed",
+			zap.Uint("deviceID", device.ID),
+			zap.Error(err))
 	} else {
 		s.mu.Lock()
 		state.tries = 0
 		state.disabled = false
 		s.mu.Unlock()
-		s.debugLog("Reconnect successful for device %d (%s)", device.ID, device.Name)
+		s.logger.Info("Reconnect successful",
+			zap.Uint("deviceID", device.ID),
+			zap.String("name", device.Name))
 	}
 }
 
 func (s *Service) Connect(ctx context.Context, deviceID uint) error {
+	s.logger.Info("Connect() called", zap.Uint("deviceID", deviceID))
+
 	var device models.Device
 	if err := s.db.First(&device, deviceID).Error; err != nil {
+		s.logger.Error("Device not found in database",
+			zap.Uint("deviceID", deviceID),
+			zap.Error(err))
 		return fmt.Errorf("device not found: %w", err)
 	}
 
+	s.logger.Info("Device config loaded",
+		zap.Uint("deviceID", deviceID),
+		zap.String("name", device.Name),
+		zap.String("host", device.Host),
+		zap.String("port", device.Port),
+		zap.String("vadType", device.VADProviderType),
+		zap.Any("vadConfigID", device.VADConfigID),
+		zap.String("sttType", device.STTProviderType),
+		zap.Any("sttConfigID", device.STTConfigID),
+		zap.String("ttsType", device.TTSProviderType),
+		zap.Any("ttsConfigID", device.TTSConfigID),
+		zap.String("llmType", device.LLMProviderType),
+		zap.Any("llmConfigID", device.LLMConfigID))
+
+	s.logger.Info("Creating providers", zap.Uint("deviceID", deviceID))
 	providers, err := s.factory.CreateFromDevice(&device)
 	if err != nil {
+		s.logger.Error("Failed to create providers",
+			zap.Uint("deviceID", deviceID),
+			zap.Error(err))
 		return fmt.Errorf("failed to create providers: %w", err)
 	}
+
+	s.logger.Info("Providers created",
+		zap.Bool("hasVAD", providers.VAD != nil),
+		zap.Bool("hasSTT", providers.STT != nil),
+		zap.Bool("hasTTS", providers.TTS != nil),
+		zap.Bool("hasLLM", providers.LLM != nil))
 
 	id := fmt.Sprintf("%d", deviceID)
 
 	if _, err := s.manager.GetDevice(id); err != nil {
+		s.logger.Info("Device not in manager, loading", zap.String("deviceID", id))
 		if err := s.loadDevice(&device); err != nil {
+			s.logger.Error("Failed to load device",
+				zap.String("deviceID", id),
+				zap.Error(err))
 			providers.Close()
 			return err
 		}
 	}
 
 	if providers.SystemPrompt != "" {
+		s.logger.Info("Setting system prompt",
+			zap.String("deviceID", id),
+			zap.Int("promptLength", len(providers.SystemPrompt)))
 		if dev, err := s.manager.GetDevice(id); err == nil {
 			dev.Config.SystemPrompt = providers.SystemPrompt
 		}
@@ -209,11 +283,16 @@ func (s *Service) Connect(ctx context.Context, deviceID uint) error {
 		ToolRegistry: providers.ToolRegistry,
 	}
 
+	s.logger.Info("Calling manager.Connect", zap.String("deviceID", id))
 	if err := s.manager.Connect(ctx, id, providerConfig); err != nil {
+		s.logger.Error("Manager connect failed",
+			zap.String("deviceID", id),
+			zap.Error(err))
 		providers.Close()
 		return err
 	}
 
+	s.logger.Info("Device connected successfully", zap.String("deviceID", id))
 	return nil
 }
 
@@ -299,12 +378,6 @@ func (s *Service) Speak(deviceID uint, text string) error {
 
 func (s *Service) Announce(deviceID uint, text string, startConversation bool) error {
 	return s.manager.Announce(fmt.Sprintf("%d", deviceID), text, startConversation)
-}
-
-func (s *Service) debugLog(format string, args ...any) {
-	if s.config.Debug {
-		log.Printf("[VoiceRuntime] "+format, args...)
-	}
 }
 
 type DeviceStatus struct {

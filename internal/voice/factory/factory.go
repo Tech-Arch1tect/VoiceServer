@@ -11,18 +11,20 @@ import (
 	"brx-starter-kit/internal/voice/vad"
 	"brx-starter-kit/models"
 
+	"github.com/tech-arch1tect/brx/services/logging"
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 )
 
 type Factory struct {
-	db    *gorm.DB
-	debug bool
+	db     *gorm.DB
+	logger *logging.Service
 }
 
-func New(db *gorm.DB, debug bool) *Factory {
+func New(db *gorm.DB, logger *logging.Service) *Factory {
 	return &Factory{
-		db:    db,
-		debug: debug,
+		db:     db,
+		logger: logger,
 	}
 }
 
@@ -45,13 +47,20 @@ func (f *Factory) createWebRTCVAD(configID uint) (vad.Detector, error) {
 		return nil, fmt.Errorf("VAD config not found: %w", err)
 	}
 
+	f.logger.Debug("Creating WebRTC VAD",
+		zap.Uint("configID", configID),
+		zap.Int("silenceDurationMS", config.SilenceDurationMS),
+		zap.Int("minSpeechDurationMS", config.MinSpeechDurationMS),
+		zap.Int("maxSpeechDurationMS", config.MaxSpeechDurationMS),
+		zap.Int("mode", config.Mode))
+
 	vadConfig := vad.WebRTCConfig{
 		Config: vad.Config{
 			SilenceDuration:   time.Duration(config.SilenceDurationMS) * time.Millisecond,
 			MinSpeechDuration: time.Duration(config.MinSpeechDurationMS) * time.Millisecond,
 			MaxSpeechDuration: time.Duration(config.MaxSpeechDurationMS) * time.Millisecond,
 			SampleRate:        16000,
-			Debug:             f.debug,
+			Logger:            f.logger,
 		},
 		Mode: config.Mode,
 	}
@@ -146,7 +155,7 @@ func (f *Factory) createOpenAILLM(configID uint) (llm.Provider, string, error) {
 		Temperature: config.Temperature,
 		MaxTokens:   config.MaxTokens,
 		Timeout:     time.Duration(config.Timeout) * time.Second,
-		Debug:       f.debug,
+		Logger:      f.logger,
 	}
 
 	provider, err := llm.NewOpenAIProvider(llmConfig)
@@ -168,30 +177,56 @@ type ProvidersFromDevice struct {
 }
 
 func (f *Factory) CreateFromDevice(device *models.Device) (*ProvidersFromDevice, error) {
+	f.logger.Info("CreateFromDevice called",
+		zap.Uint("deviceID", device.ID),
+		zap.String("name", device.Name))
 	result := &ProvidersFromDevice{}
 	var err error
 
+	f.logger.Info("Creating VAD provider",
+		zap.String("type", device.VADProviderType),
+		zap.Any("configID", device.VADConfigID))
 	result.VAD, err = f.CreateVAD(device.VADProviderType, device.VADConfigID)
 	if err != nil {
+		f.logger.Error("Failed to create VAD", zap.Error(err))
 		return nil, fmt.Errorf("failed to create VAD: %w", err)
 	}
+	f.logger.Info("VAD created", zap.Bool("hasVAD", result.VAD != nil))
 
+	f.logger.Info("Creating STT provider",
+		zap.String("type", device.STTProviderType),
+		zap.Any("configID", device.STTConfigID))
 	result.STT, err = f.CreateSTT(device.STTProviderType, device.STTConfigID)
 	if err != nil {
+		f.logger.Error("Failed to create STT", zap.Error(err))
 		return nil, fmt.Errorf("failed to create STT: %w", err)
 	}
+	f.logger.Info("STT created", zap.Bool("hasSTT", result.STT != nil))
 
+	f.logger.Info("Creating TTS provider",
+		zap.String("type", device.TTSProviderType),
+		zap.Any("configID", device.TTSConfigID))
 	result.TTS, err = f.CreateTTS(device.TTSProviderType, device.TTSConfigID)
 	if err != nil {
+		f.logger.Error("Failed to create TTS", zap.Error(err))
 		return nil, fmt.Errorf("failed to create TTS: %w", err)
 	}
+	f.logger.Info("TTS created", zap.Bool("hasTTS", result.TTS != nil))
 
+	f.logger.Info("Creating LLM provider",
+		zap.String("type", device.LLMProviderType),
+		zap.Any("configID", device.LLMConfigID))
 	result.LLM, result.SystemPrompt, err = f.CreateLLM(device.LLMProviderType, device.LLMConfigID)
 	if err != nil {
+		f.logger.Error("Failed to create LLM", zap.Error(err))
 		return nil, fmt.Errorf("failed to create LLM: %w", err)
 	}
+	f.logger.Info("LLM created",
+		zap.Bool("hasLLM", result.LLM != nil),
+		zap.Int("systemPromptLength", len(result.SystemPrompt)))
 
 	result.ToolRegistry = f.CreateToolRegistry(nil)
+	f.logger.Info("All providers created successfully")
 
 	return result, nil
 }

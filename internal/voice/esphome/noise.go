@@ -4,12 +4,13 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"strings"
 	"time"
 
 	"github.com/flynn/noise"
+	"github.com/tech-arch1tect/brx/services/logging"
+	"go.uber.org/zap"
 )
 
 const (
@@ -25,23 +26,17 @@ type NoiseConnection struct {
 	decryptCipher *noise.CipherState
 	serverName    string
 	serverMAC     string
-	debug         bool
+	logger        *logging.Service
 }
 
-func NewNoiseConnection(conn net.Conn, psk []byte, debug bool) (*NoiseConnection, error) {
-	nc := &NoiseConnection{conn: conn, debug: debug}
+func NewNoiseConnection(conn net.Conn, psk []byte, logger *logging.Service) (*NoiseConnection, error) {
+	nc := &NoiseConnection{conn: conn, logger: logger}
 
 	if err := nc.performHandshake(psk); err != nil {
 		return nil, fmt.Errorf("handshake failed: %w", err)
 	}
 
 	return nc, nil
-}
-
-func (nc *NoiseConnection) debugLog(format string, args ...any) {
-	if nc.debug {
-		log.Printf("[ESPHome] "+format, args...)
-	}
 }
 
 func (nc *NoiseConnection) performHandshake(psk []byte) error {
@@ -66,25 +61,33 @@ func (nc *NoiseConnection) performHandshake(psk []byte) error {
 	if _, err := nc.conn.Write([]byte(noiseHello)); err != nil {
 		return fmt.Errorf("failed to send noise hello: %w", err)
 	}
-	nc.debugLog("Sent noise hello marker")
+	if nc.logger != nil {
+		nc.logger.Debug("Sent noise hello marker")
+	}
 
 	clientHandshake, _, _, err := hs.WriteMessage(nil, nil)
 	if err != nil {
 		return fmt.Errorf("failed to write handshake message: %w", err)
 	}
-	nc.debugLog("Generated client handshake: %d bytes", len(clientHandshake))
+	if nc.logger != nil {
+		nc.logger.Debug("Generated client handshake", zap.Int("bytes", len(clientHandshake)))
+	}
 
 	framePayload := append([]byte{0x00}, clientHandshake...)
 	if err := nc.writeFrame(framePayload); err != nil {
 		return fmt.Errorf("failed to send client handshake: %w", err)
 	}
-	nc.debugLog("Sent client handshake frame")
+	if nc.logger != nil {
+		nc.logger.Debug("Sent client handshake frame")
+	}
 
 	serverHello, err := nc.readFrame()
 	if err != nil {
 		return fmt.Errorf("failed to read server hello: %w", err)
 	}
-	nc.debugLog("Received server hello: %d bytes", len(serverHello))
+	if nc.logger != nil {
+		nc.logger.Debug("Received server hello", zap.Int("bytes", len(serverHello)))
+	}
 
 	if len(serverHello) == 0 {
 		return fmt.Errorf("empty server hello")
@@ -95,13 +98,19 @@ func (nc *NoiseConnection) performHandshake(psk []byte) error {
 	}
 
 	nc.parseServerHello(serverHello[1:])
-	nc.debugLog("Server name: %s, MAC: %s", nc.serverName, nc.serverMAC)
+	if nc.logger != nil {
+		nc.logger.Debug("Parsed server hello",
+			zap.String("serverName", nc.serverName),
+			zap.String("serverMAC", nc.serverMAC))
+	}
 
 	serverHandshake, err := nc.readFrame()
 	if err != nil {
 		return fmt.Errorf("failed to read server handshake: %w", err)
 	}
-	nc.debugLog("Received server handshake: %d bytes", len(serverHandshake))
+	if nc.logger != nil {
+		nc.logger.Debug("Received server handshake", zap.Int("bytes", len(serverHandshake)))
+	}
 
 	if len(serverHandshake) == 0 {
 		return fmt.Errorf("empty server handshake")
@@ -115,7 +124,9 @@ func (nc *NoiseConnection) performHandshake(psk []byte) error {
 	if err != nil {
 		return fmt.Errorf("failed to process server handshake: %w", err)
 	}
-	nc.debugLog("Noise handshake complete")
+	if nc.logger != nil {
+		nc.logger.Debug("Noise handshake complete")
+	}
 
 	return nil
 }

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	webrtcvad "github.com/maxhawkins/go-webrtcvad"
+	"go.uber.org/zap"
 )
 
 type WebRTCConfig struct {
@@ -36,6 +37,14 @@ type WebRTCDetector struct {
 }
 
 func NewWebRTCDetector(config WebRTCConfig) (*WebRTCDetector, error) {
+	if config.Logger != nil {
+		config.Logger.Info("Creating WebRTC VAD detector",
+			zap.Int("mode", config.Mode),
+			zap.Duration("silenceDuration", config.SilenceDuration),
+			zap.Duration("minSpeechDuration", config.MinSpeechDuration),
+			zap.Duration("maxSpeechDuration", config.MaxSpeechDuration))
+	}
+
 	vad, err := webrtcvad.New()
 	if err != nil {
 		return nil, fmt.Errorf("failed to create WebRTC VAD: %w", err)
@@ -157,7 +166,13 @@ func (d *WebRTCDetector) SpeechDuration() time.Duration {
 
 func (d *WebRTCDetector) setState(state State) {
 	if d.state != state {
+		oldState := d.state
 		d.state = state
+		if d.config.Logger != nil {
+			d.config.Logger.Debug("VAD state changed",
+				zap.String("from", oldState.String()),
+				zap.String("to", state.String()))
+		}
 		if d.onStateChange != nil {
 			d.onStateChange(state)
 		}

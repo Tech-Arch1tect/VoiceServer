@@ -21,6 +21,7 @@ import (
 	"github.com/tech-arch1tect/brx/middleware/jwtshared"
 	"github.com/tech-arch1tect/brx/services/auth"
 	"github.com/tech-arch1tect/brx/services/jwt"
+	"github.com/tech-arch1tect/brx/services/logging"
 	"github.com/tech-arch1tect/brx/services/refreshtoken"
 	"github.com/tech-arch1tect/brx/services/revocation"
 	"github.com/tech-arch1tect/brx/services/totp"
@@ -78,14 +79,14 @@ func main() {
 				providers.NewUserProvider,
 				fx.As(new(jwtshared.UserProvider)),
 			)),
-			fx.Provide(func(db *gorm.DB) *runtime.Service {
+			fx.Provide(func(db *gorm.DB, logger *logging.Service) *runtime.Service {
 				runtimeCfg := runtime.Config{
 					Debug:             cfg.Voice.Debug,
 					AutoConnect:       cfg.Voice.AutoConnect,
 					ReconnectInterval: time.Duration(cfg.Voice.ReconnectInterval) * time.Second,
 					MaxReconnectTries: cfg.Voice.MaxReconnectTries,
 				}
-				return runtime.NewService(db, runtimeCfg)
+				return runtime.NewService(db, runtimeCfg, logger)
 			}),
 			fx.Invoke(routes.RegisterRoutes),
 			fx.Invoke(func(db *gorm.DB) {

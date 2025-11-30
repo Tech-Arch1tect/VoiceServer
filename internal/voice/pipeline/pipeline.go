@@ -5,15 +5,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"sync"
-	"time"
 
 	"brx-starter-kit/internal/voice/llm"
 	"brx-starter-kit/internal/voice/stt"
 	"brx-starter-kit/internal/voice/tools"
 	"brx-starter-kit/internal/voice/tts"
 	"brx-starter-kit/internal/voice/vad"
+
+	"github.com/tech-arch1tect/brx/services/logging"
+	"go.uber.org/zap"
 )
 
 var (
@@ -23,29 +24,23 @@ var (
 	ErrNoTTSProvider      = errors.New("no TTS provider configured")
 )
 
-type State int
+type Stage string
 
 const (
-	StateIdle State = iota
-	StateListening
-	StateProcessing
-	StateSpeaking
+	StageIdle         Stage = "idle"
+	StageListening    Stage = "listening"
+	StageTranscribing Stage = "transcribing"
+	StageThinking     Stage = "thinking"
+	StageSpeaking     Stage = "speaking"
 )
 
-func (s State) String() string {
-	switch s {
-	case StateIdle:
-		return "idle"
-	case StateListening:
-		return "listening"
-	case StateProcessing:
-		return "processing"
-	case StateSpeaking:
-		return "speaking"
-	default:
-		return "unknown"
-	}
+type Event struct {
+	Stage Stage
+	Data  map[string]string
 }
+
+type EventHandler func(event Event)
+type SpeakFunc func(text string, startListening bool) error
 
 type Config struct {
 	SystemPrompt     string
@@ -54,7 +49,7 @@ type Config struct {
 	AudioChannels    int
 	AudioBitDepth    int
 	MaxConversations int
-	Debug            bool
+	Logger           *logging.Service
 }
 
 func DefaultConfig() Config {
@@ -68,8 +63,6 @@ func DefaultConfig() Config {
 	}
 }
 
-type AudioHandler func(data []byte, end bool) error
-
 type Pipeline struct {
 	config Config
 
@@ -80,18 +73,22 @@ type Pipeline struct {
 	toolRegistry *tools.Registry
 
 	mu           sync.Mutex
-	state        State
+	stage        Stage
 	audioBuffer  *bytes.Buffer
 	conversation []llm.Message
-	audioHandler AudioHandler
-	ctx          context.Context
-	cancel       context.CancelFunc
+	recording    bool
+
+	onEvent EventHandler
+	speak   SpeakFunc
+
+	ctx context.Context
 }
 
 func New(config Config) *Pipeline {
 	return &Pipeline{
 		config:      config,
 		audioBuffer: &bytes.Buffer{},
+		stage:       StageIdle,
 	}
 }
 
@@ -125,152 +122,188 @@ func (p *Pipeline) SetTools(registry *tools.Registry) {
 	p.toolRegistry = registry
 }
 
-func (p *Pipeline) SetAudioHandler(handler AudioHandler) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.audioHandler = handler
+func (p *Pipeline) SetEventHandler(handler EventHandler) {
+	p.onEvent = handler
 }
 
-func (p *Pipeline) State() State {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.state
+func (p *Pipeline) SetSpeakFunc(speak SpeakFunc) {
+	p.speak = speak
 }
 
-func (p *Pipeline) Start(ctx context.Context) error {
+func (p *Pipeline) Stage() Stage {
 	p.mu.Lock()
-	if p.sttProvider == nil {
+	defer p.mu.Unlock()
+	return p.stage
+}
+
+func (p *Pipeline) StartSession(sessionID, wakeWord string) {
+	p.mu.Lock()
+	if p.sttProvider == nil || p.llmProvider == nil || p.ttsProvider == nil {
 		p.mu.Unlock()
-		return ErrNoSTTProvider
-	}
-	if p.llmProvider == nil {
-		p.mu.Unlock()
-		return ErrNoLLMProvider
-	}
-	if p.ttsProvider == nil {
-		p.mu.Unlock()
-		return ErrNoTTSProvider
+		if p.config.Logger != nil {
+			p.config.Logger.Error("Cannot start session: missing providers",
+				zap.Bool("hasSTT", p.sttProvider != nil),
+				zap.Bool("hasLLM", p.llmProvider != nil),
+				zap.Bool("hasTTS", p.ttsProvider != nil))
+		}
+		return
 	}
 
-	p.ctx, p.cancel = context.WithCancel(ctx)
-	p.state = StateListening
 	p.audioBuffer.Reset()
+	p.recording = true
+	p.stage = StageListening
 
 	if p.vadDetector != nil {
 		p.vadDetector.Reset()
-		p.vadDetector.OnSpeechStart(p.onSpeechStart)
-		p.vadDetector.OnSpeechEnd(p.onSpeechEnd)
 	}
-
 	p.mu.Unlock()
 
-	p.debugLog("Pipeline started, listening for speech")
-	return nil
-}
+	p.emitEvent(StageListening, map[string]string{
+		"session_id": sessionID,
+		"wake_word":  wakeWord,
+	})
 
-func (p *Pipeline) Stop() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	if p.cancel != nil {
-		p.cancel()
+	if p.config.Logger != nil {
+		p.config.Logger.Info("Session started",
+			zap.String("sessionID", sessionID),
+			zap.String("wakeWord", wakeWord))
 	}
-	p.state = StateIdle
-	p.audioBuffer.Reset()
-
-	p.debugLog("Pipeline stopped")
 }
 
-func (p *Pipeline) ProcessAudio(data []byte) error {
+func (p *Pipeline) StopSession(abort bool) {
 	p.mu.Lock()
-	state := p.state
+	wasRecording := p.recording
+	p.recording = false
+	p.stage = StageIdle
 	p.mu.Unlock()
 
-	if state != StateListening {
-		return nil
+	if wasRecording && p.config.Logger != nil {
+		p.config.Logger.Info("Session stopped", zap.Bool("abort", abort))
 	}
+
+	p.emitEvent(StageIdle, map[string]string{
+		"abort": fmt.Sprintf("%v", abort),
+	})
+}
+
+func (p *Pipeline) ProcessAudio(data []byte) bool {
+	p.mu.Lock()
+	if !p.recording {
+		p.mu.Unlock()
+		return false
+	}
+	p.audioBuffer.Write(data)
+	p.mu.Unlock()
 
 	if p.vadDetector != nil {
-		p.audioBuffer.Write(data)
-		p.vadDetector.Process(data)
-	} else {
-		p.audioBuffer.Write(data)
+		if p.vadDetector.Process(data) {
+			if p.config.Logger != nil {
+				p.config.Logger.Info("VAD: Speech ended",
+					zap.Float64("durationSeconds", p.vadDetector.SpeechDuration().Seconds()))
+			}
+			return true
+		}
 	}
 
-	return nil
+	return false
 }
 
-func (p *Pipeline) onSpeechStart() {
-	p.debugLog("Speech started")
-}
-
-func (p *Pipeline) onSpeechEnd() {
-	p.debugLog("Speech ended, processing")
-	go p.processConversation()
-}
-
-func (p *Pipeline) processConversation() {
+func (p *Pipeline) ProcessPipeline(ctx context.Context) (string, error) {
 	p.mu.Lock()
-	if p.state != StateListening {
+	if !p.recording {
 		p.mu.Unlock()
-		return
+		return "", fmt.Errorf("no active recording")
 	}
-	p.state = StateProcessing
-	audioData := p.audioBuffer.Bytes()
+	p.recording = false
+	audioData := make([]byte, p.audioBuffer.Len())
+	copy(audioData, p.audioBuffer.Bytes())
 	p.audioBuffer.Reset()
 	p.mu.Unlock()
 
+	p.ctx = ctx
+
+	return p.runFullPipeline(audioData)
+}
+
+func (p *Pipeline) runFullPipeline(audioData []byte) (string, error) {
+	log := p.config.Logger
+
 	if len(audioData) == 0 {
-		p.debugLog("No audio data to process")
-		p.mu.Lock()
-		p.state = StateListening
-		p.mu.Unlock()
-		return
+		if log != nil {
+			log.Info("No audio data to process")
+		}
+		return "", nil
+	}
+
+	p.emitEvent(StageTranscribing, nil)
+	if log != nil {
+		log.Info("Transcribing audio", zap.Int("audioBytes", len(audioData)))
 	}
 
 	transcript, err := p.transcribe(audioData)
 	if err != nil {
-		log.Printf("[Pipeline] STT error: %v", err)
-		p.mu.Lock()
-		p.state = StateListening
-		p.vadDetector.Reset()
-		p.mu.Unlock()
-		return
+		if log != nil {
+			log.Error("STT error", zap.Error(err))
+		}
+		return "", fmt.Errorf("transcription failed: %w", err)
 	}
 
 	if transcript == "" {
-		p.debugLog("Empty transcript, resuming listening")
-		p.mu.Lock()
-		p.state = StateListening
-		p.vadDetector.Reset()
-		p.mu.Unlock()
-		return
+		if log != nil {
+			log.Info("Empty transcript")
+		}
+		return "", nil
 	}
 
-	p.debugLog("Transcript: %s", transcript)
+	if log != nil {
+		log.Info("Transcript received", zap.String("transcript", transcript))
+	}
+
+	p.emitEvent(StageThinking, map[string]string{
+		"text": transcript,
+	})
+	if log != nil {
+		log.Info("Generating response...")
+	}
 
 	response, err := p.generateResponse(transcript)
 	if err != nil {
-		log.Printf("[Pipeline] LLM error: %v", err)
-		p.mu.Lock()
-		p.state = StateListening
-		p.vadDetector.Reset()
-		p.mu.Unlock()
-		return
+		if log != nil {
+			log.Error("LLM error", zap.Error(err))
+		}
+		return "", fmt.Errorf("LLM generation failed: %w", err)
 	}
 
-	p.debugLog("Response: %s", response)
-
-	if err := p.speak(response); err != nil {
-		log.Printf("[Pipeline] TTS error: %v", err)
+	if log != nil {
+		log.Info("Response generated", zap.String("response", response))
 	}
 
-	p.mu.Lock()
-	p.state = StateListening
-	if p.vadDetector != nil {
-		p.vadDetector.Reset()
+	p.emitEvent(StageSpeaking, map[string]string{
+		"response": response,
+	})
+
+	if p.speak != nil {
+		if log != nil {
+			log.Info("Speaking response...")
+		}
+		if err := p.speak(response, false); err != nil {
+			if log != nil {
+				log.Error("Speak error", zap.Error(err))
+			}
+		}
 	}
-	p.mu.Unlock()
+
+	p.emitEvent(StageIdle, map[string]string{
+		"text":     transcript,
+		"response": response,
+	})
+
+	if log != nil {
+		log.Info("Pipeline complete",
+			zap.String("transcript", transcript),
+			zap.String("response", response))
+	}
+	return response, nil
 }
 
 func (p *Pipeline) transcribe(audioData []byte) (string, error) {
@@ -374,7 +407,10 @@ func (p *Pipeline) executeTool(tc llm.ToolCall) string {
 
 	ctx := tools.NewContext(p.ctx)
 	ctx.Speak = func(text string, startListening bool) error {
-		return p.speak(text)
+		if p.speak != nil {
+			return p.speak(text, startListening)
+		}
+		return nil
 	}
 
 	result, err := tool.Execute(ctx, tc.Arguments)
@@ -385,61 +421,21 @@ func (p *Pipeline) executeTool(tc llm.ToolCall) string {
 	return result
 }
 
-func (p *Pipeline) speak(text string) error {
-	p.mu.Lock()
-	provider := p.ttsProvider
-	handler := p.audioHandler
-	prevState := p.state
-	p.state = StateSpeaking
-	p.mu.Unlock()
-
-	defer func() {
-		p.mu.Lock()
-		p.state = prevState
-		p.mu.Unlock()
-	}()
-
-	if handler == nil {
-		p.debugLog("No audio handler, skipping TTS")
-		return nil
-	}
-
-	result, err := provider.Synthesize(p.ctx, text, tts.Options{})
-	if err != nil {
-		return err
-	}
-
-	chunkSize := 4096
-	for i := 0; i < len(result.Audio); i += chunkSize {
-		end := i + chunkSize
-		isLast := false
-		if end >= len(result.Audio) {
-			end = len(result.Audio)
-			isLast = true
-		}
-
-		if err := handler(result.Audio[i:end], isLast); err != nil {
-			return err
-		}
-
-		time.Sleep(10 * time.Millisecond)
-	}
-
-	return nil
-}
-
-func (p *Pipeline) Speak(text string) error {
-	return p.speak(text)
-}
-
 func (p *Pipeline) ClearConversation() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.conversation = nil
 }
 
-func (p *Pipeline) debugLog(format string, args ...any) {
-	if p.config.Debug {
-		log.Printf("[Pipeline] "+format, args...)
+func (p *Pipeline) emitEvent(stage Stage, data map[string]string) {
+	p.mu.Lock()
+	p.stage = stage
+	p.mu.Unlock()
+
+	if p.onEvent != nil {
+		p.onEvent(Event{
+			Stage: stage,
+			Data:  data,
+		})
 	}
 }
