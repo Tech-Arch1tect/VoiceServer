@@ -7,6 +7,7 @@ import (
 	"brx-starter-kit/internal/voice/llm"
 	"brx-starter-kit/internal/voice/stt"
 	"brx-starter-kit/internal/voice/tools"
+	"brx-starter-kit/internal/voice/tools/builtin"
 	"brx-starter-kit/internal/voice/tts"
 	"brx-starter-kit/internal/voice/vad"
 	"brx-starter-kit/models"
@@ -164,6 +165,14 @@ func (f *Factory) createOpenAILLM(configID uint) (llm.Provider, string, error) {
 
 func (f *Factory) CreateToolRegistry(deviceTools []string) *tools.Registry {
 	registry := tools.NewRegistry()
+
+	builtin.RegisterAll(registry)
+
+	if f.logger != nil {
+		f.logger.Info("Tool registry created with builtins",
+			zap.Int("toolCount", len(registry.Definitions())))
+	}
+
 	return registry
 }
 

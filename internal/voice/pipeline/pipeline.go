@@ -79,6 +79,9 @@ type Pipeline struct {
 	conversation []llm.Message
 	recording    bool
 
+	waitingForFollowUp bool
+	followUpChan       chan string
+
 	onEvent EventHandler
 	speak   SpeakFunc
 
@@ -87,9 +90,10 @@ type Pipeline struct {
 
 func New(config Config) *Pipeline {
 	return &Pipeline{
-		config:      config,
-		audioBuffer: &bytes.Buffer{},
-		stage:       StageIdle,
+		config:       config,
+		audioBuffer:  &bytes.Buffer{},
+		stage:        StageIdle,
+		followUpChan: make(chan string, 1),
 	}
 }
 
@@ -150,6 +154,13 @@ func (p *Pipeline) StartSession(sessionID, wakeWord string) {
 		return
 	}
 
+	if !p.waitingForFollowUp {
+		p.conversation = nil
+		if p.config.Logger != nil {
+			p.config.Logger.Debug("Cleared conversation history for new session")
+		}
+	}
+
 	p.audioBuffer.Reset()
 	p.recording = true
 	p.stage = StageListening
@@ -167,7 +178,8 @@ func (p *Pipeline) StartSession(sessionID, wakeWord string) {
 	if p.config.Logger != nil {
 		p.config.Logger.Info("Session started",
 			zap.String("sessionID", sessionID),
-			zap.String("wakeWord", wakeWord))
+			zap.String("wakeWord", wakeWord),
+			zap.Bool("isFollowUp", p.waitingForFollowUp))
 	}
 }
 
@@ -219,11 +231,48 @@ func (p *Pipeline) ProcessPipeline(ctx context.Context) (string, error) {
 	audioData := make([]byte, p.audioBuffer.Len())
 	copy(audioData, p.audioBuffer.Bytes())
 	p.audioBuffer.Reset()
+	isFollowUp := p.waitingForFollowUp
 	p.mu.Unlock()
+
+	if isFollowUp {
+		return p.handleFollowUp(ctx, audioData)
+	}
 
 	p.ctx = ctx
 
 	return p.runFullPipeline(audioData)
+}
+
+func (p *Pipeline) handleFollowUp(ctx context.Context, audioData []byte) (string, error) {
+	log := p.config.Logger
+
+	if log != nil {
+		log.Info("Processing follow-up audio", zap.Int("audioBytes", len(audioData)))
+	}
+
+	transcript, err := p.transcribeWithContext(ctx, audioData)
+	if err != nil {
+		if log != nil {
+			log.Error("Follow-up transcription failed", zap.Error(err))
+		}
+		p.mu.Lock()
+		p.waitingForFollowUp = false
+		p.mu.Unlock()
+		p.followUpChan <- "[transcription failed]"
+		return "", fmt.Errorf("follow-up transcription failed: %w", err)
+	}
+
+	if log != nil {
+		log.Info("Follow-up transcribed", zap.String("transcript", transcript))
+	}
+
+	p.mu.Lock()
+	p.waitingForFollowUp = false
+	p.mu.Unlock()
+
+	p.followUpChan <- transcript
+
+	return transcript, nil
 }
 
 func (p *Pipeline) runFullPipeline(audioData []byte) (string, error) {
@@ -330,6 +379,10 @@ func errorToString(err error) string {
 }
 
 func (p *Pipeline) transcribe(audioData []byte) (string, error) {
+	return p.transcribeWithContext(p.ctx, audioData)
+}
+
+func (p *Pipeline) transcribeWithContext(ctx context.Context, audioData []byte) (string, error) {
 	p.mu.Lock()
 	provider := p.sttProvider
 	p.mu.Unlock()
@@ -341,7 +394,7 @@ func (p *Pipeline) transcribe(audioData []byte) (string, error) {
 		Encoding:      "pcm",
 	}
 
-	result, err := provider.Transcribe(p.ctx, audioData, format, stt.Options{})
+	result, err := provider.Transcribe(ctx, audioData, format, stt.Options{})
 	if err != nil {
 		return "", err
 	}
@@ -415,6 +468,8 @@ func (p *Pipeline) generateResponse(userInput string) (string, error) {
 }
 
 func (p *Pipeline) executeTool(tc llm.ToolCall) string {
+	log := p.config.Logger
+
 	p.mu.Lock()
 	registry := p.toolRegistry
 	p.mu.Unlock()
@@ -428,7 +483,19 @@ func (p *Pipeline) executeTool(tc llm.ToolCall) string {
 		return fmt.Sprintf("Tool %s not found", tc.Name)
 	}
 
+	if log != nil {
+		log.Info("Executing tool",
+			zap.String("toolName", tc.Name),
+			zap.String("arguments", tc.Arguments))
+	}
+
 	ctx := tools.NewContext(p.ctx)
+
+	p.mu.Lock()
+	ctx.ConversationHistory = make([]llm.Message, len(p.conversation))
+	copy(ctx.ConversationHistory, p.conversation)
+	p.mu.Unlock()
+
 	ctx.Speak = func(text string, startListening bool) error {
 		if p.speak != nil {
 			return p.speak(text, startListening)
@@ -436,9 +503,38 @@ func (p *Pipeline) executeTool(tc llm.ToolCall) string {
 		return nil
 	}
 
+	ctx.WaitForUserInput = func() (string, error) {
+		p.mu.Lock()
+		p.waitingForFollowUp = true
+		p.mu.Unlock()
+
+		if log != nil {
+			log.Info("Tool waiting for user input...")
+		}
+
+		response := <-p.followUpChan
+
+		if log != nil {
+			log.Info("Tool received user input", zap.String("response", response))
+		}
+
+		return response, nil
+	}
+
 	result, err := tool.Execute(ctx, tc.Arguments)
 	if err != nil {
+		if log != nil {
+			log.Error("Tool execution failed",
+				zap.String("toolName", tc.Name),
+				zap.Error(err))
+		}
 		return fmt.Sprintf("Tool error: %v", err)
+	}
+
+	if log != nil {
+		log.Info("Tool execution complete",
+			zap.String("toolName", tc.Name),
+			zap.String("result", result))
 	}
 
 	return result
