@@ -333,7 +333,10 @@ func (m *Manager) Connect(ctx context.Context, id string, providers ProviderConf
 				device.wg.Add(1)
 				go func() {
 					defer device.wg.Done()
-					_, err := pipe.ProcessPipeline(device.ctx)
+					pipelineCtx, pipelineCancel := context.WithTimeout(device.ctx, 2*time.Minute)
+					defer pipelineCancel()
+
+					_, err := pipe.ProcessPipeline(pipelineCtx)
 					if err != nil {
 						m.logger.Error("Pipeline processing error",
 							zap.String("deviceID", id),
@@ -420,14 +423,24 @@ func (m *Manager) handlePipelineEvent(device *DeviceInstance, event pipeline.Eve
 			}
 		}
 
-	case pipeline.StageIdle:
+	case pipeline.StageError:
+		errMsg := ""
 		if event.Data != nil {
-			if _, ok := event.Data["response"]; ok {
-				m.logger.Info("Sending VoiceAssistantRunEnd",
-					zap.String("deviceID", device.Config.ID))
-				client.SendVoiceAssistantEvent(esphome.VoiceAssistantRunEnd, nil)
-			}
+			errMsg = event.Data["error"]
 		}
+		m.logger.Error("Pipeline error, sending VoiceAssistantError",
+			zap.String("deviceID", device.Config.ID),
+			zap.String("error", errMsg))
+		client.SendVoiceAssistantEvent(esphome.VoiceAssistantError, map[string]string{
+			"code":    "pipeline_error",
+			"message": errMsg,
+		})
+
+	case pipeline.StageIdle:
+		m.logger.Info("Sending VoiceAssistantRunEnd",
+			zap.String("deviceID", device.Config.ID),
+			zap.Any("data", event.Data))
+		client.SendVoiceAssistantEvent(esphome.VoiceAssistantRunEnd, nil)
 	}
 }
 

@@ -32,6 +32,7 @@ const (
 	StageTranscribing Stage = "transcribing"
 	StageThinking     Stage = "thinking"
 	StageSpeaking     Stage = "speaking"
+	StageError        Stage = "error"
 )
 
 type Event struct {
@@ -227,6 +228,31 @@ func (p *Pipeline) ProcessPipeline(ctx context.Context) (string, error) {
 
 func (p *Pipeline) runFullPipeline(audioData []byte) (string, error) {
 	log := p.config.Logger
+	var pipelineErr error
+	var transcript, response string
+
+	defer func() {
+		if pipelineErr != nil {
+			p.emitEvent(StageError, map[string]string{
+				"error": pipelineErr.Error(),
+			})
+			if log != nil {
+				log.Error("Pipeline failed, emitting error and idle",
+					zap.Error(pipelineErr))
+			}
+		}
+		p.emitEvent(StageIdle, map[string]string{
+			"text":     transcript,
+			"response": response,
+			"error":    errorToString(pipelineErr),
+		})
+		if log != nil {
+			log.Info("Pipeline finished",
+				zap.String("transcript", transcript),
+				zap.String("response", response),
+				zap.Bool("hadError", pipelineErr != nil))
+		}
+	}()
 
 	if len(audioData) == 0 {
 		if log != nil {
@@ -240,12 +266,12 @@ func (p *Pipeline) runFullPipeline(audioData []byte) (string, error) {
 		log.Info("Transcribing audio", zap.Int("audioBytes", len(audioData)))
 	}
 
-	transcript, err := p.transcribe(audioData)
-	if err != nil {
+	transcript, pipelineErr = p.transcribe(audioData)
+	if pipelineErr != nil {
 		if log != nil {
-			log.Error("STT error", zap.Error(err))
+			log.Error("STT error", zap.Error(pipelineErr))
 		}
-		return "", fmt.Errorf("transcription failed: %w", err)
+		return "", fmt.Errorf("transcription failed: %w", pipelineErr)
 	}
 
 	if transcript == "" {
@@ -266,12 +292,12 @@ func (p *Pipeline) runFullPipeline(audioData []byte) (string, error) {
 		log.Info("Generating response...")
 	}
 
-	response, err := p.generateResponse(transcript)
-	if err != nil {
+	response, pipelineErr = p.generateResponse(transcript)
+	if pipelineErr != nil {
 		if log != nil {
-			log.Error("LLM error", zap.Error(err))
+			log.Error("LLM error", zap.Error(pipelineErr))
 		}
-		return "", fmt.Errorf("LLM generation failed: %w", err)
+		return "", fmt.Errorf("LLM generation failed: %w", pipelineErr)
 	}
 
 	if log != nil {
@@ -293,17 +319,14 @@ func (p *Pipeline) runFullPipeline(audioData []byte) (string, error) {
 		}
 	}
 
-	p.emitEvent(StageIdle, map[string]string{
-		"text":     transcript,
-		"response": response,
-	})
-
-	if log != nil {
-		log.Info("Pipeline complete",
-			zap.String("transcript", transcript),
-			zap.String("response", response))
-	}
 	return response, nil
+}
+
+func errorToString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 func (p *Pipeline) transcribe(audioData []byte) (string, error) {
