@@ -1,15 +1,21 @@
-# brx starter kit
+# VoiceServer
 
-A brx starter application with authentication, database, and sessions.
+VoiceServer is a result of playing with the Home Assistant Voice Preview. I wasn't a massive fan of Home Assistant's voice assistant and wanted to write my own. 
 
-## What's included
+I'm not a huge Home Assistant user, but I am extremely grateful for their commitment in the open source ecosystem. It's great to see an open source piece of hardware like this.
 
-- User registration and login
-- Session management
-- Database with GORM (SQLite by default)
-- Structured logging
-- Email verification and password reset
-- React frontend with Inertia.js
+If it wasn't clear enough this is NOT a Home Assistant service. It just uses their Voice Preview hardware.
+
+## What does it do
+
+- allows configuration of Home Asssitant voice preview devices
+- per-device configurations for STT, TTS, VAD and LLM usage
+- STT, TTS, LLM all use OpenAI compatible services (either local or remote - managed externally). For example, you could use OpenAI's api for these services or host an OpenAI compatible API for each service locally.
+- Configurable system prompts per-device.
+
+## Configuration
+
+Edit `.env` to configure database, mail, and other services.
 
 ## Getting started
 
@@ -17,10 +23,12 @@ A brx starter application with authentication, database, and sessions.
 2. Run `go run main.go`
 3. Visit http://localhost:8080
 
-## Configuration
+## Register your first device
 
-Edit `.env` to configure database, mail, and other services.
+TODO - proper instructions. Below are high level steps.
 
-## Documentation
-
-See [brx](https://github.com/Tech-Arch1tect/brx)
+- Visit https://www.improv-wifi.com/ and configure wifi on your Voice Preview using either BLE or Serial.
+- Launch a temporary instance of ESPHome Dashboard.
+- Adopt your HA Voice Preview device in ESPHome Dashboard (copying the encryption key).
+- Using the encrpytion key, add the device to VoiceServer via the web ui.
+- You can now stop your tempoary ESPHome Dashboard instance. It is only needed for initial on-boarding.
