@@ -22,6 +22,10 @@ export default function Layout({ children }: LayoutProps) {
     ...(isAdmin
       ? [
           { name: 'Devices', href: '/admin/devices' },
+          { name: 'LLM', href: '/admin/llm-configs' },
+          { name: 'STT', href: '/admin/stt-configs' },
+          { name: 'TTS', href: '/admin/tts-configs' },
+          { name: 'VAD', href: '/admin/vad-configs' },
           { name: 'Users', href: '/admin/users' },
         ]
       : []),

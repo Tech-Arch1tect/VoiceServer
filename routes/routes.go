@@ -6,6 +6,7 @@ import (
 
 	"brx-starter-kit/handlers"
 	"brx-starter-kit/internal/device"
+	"brx-starter-kit/internal/providers"
 	"brx-starter-kit/internal/rbac"
 	"brx-starter-kit/internal/setup"
 
@@ -30,27 +31,28 @@ import (
 type RegisterRoutesParams struct {
 	fx.In
 
-	Server         *server.Server
-	Dashboard      *handlers.DashboardHandler
-	Auth           *handlers.AuthHandler
-	MobileAuth     *handlers.MobileAuthHandler
-	SessionHandler *handlers.SessionHandler `optional:"true"`
-	TOTPHandler    *handlers.TOTPHandler
-	RBACHandler    *rbac.Handler    `optional:"true"`
-	RBACAPIHandler *rbac.APIHandler `optional:"true"`
-	RBACMiddleware *rbac.Middleware `optional:"true"`
-	DeviceHandler  *device.Handler  `optional:"true"`
-	SetupHandler   *setup.Handler   `optional:"true"`
-	SessionManager *session.Manager
-	SessionService session.SessionService `optional:"true"`
-	RateLimitStore ratelimit.Store
-	Inertia        *inertia.Service
-	JWTService     *jwtservice.Service    `optional:"true"`
-	UserProvider   jwtshared.UserProvider `optional:"true"`
-	AuthService    *auth.Service          `optional:"true"`
-	TOTPService    *totp.Service          `optional:"true"`
-	Logger         *logging.Service       `optional:"true"`
-	Config         *config.Config
+	Server           *server.Server
+	Dashboard        *handlers.DashboardHandler
+	Auth             *handlers.AuthHandler
+	MobileAuth       *handlers.MobileAuthHandler
+	SessionHandler   *handlers.SessionHandler `optional:"true"`
+	TOTPHandler      *handlers.TOTPHandler
+	RBACHandler      *rbac.Handler      `optional:"true"`
+	RBACAPIHandler   *rbac.APIHandler   `optional:"true"`
+	RBACMiddleware   *rbac.Middleware   `optional:"true"`
+	DeviceHandler    *device.Handler    `optional:"true"`
+	ProvidersHandler *providers.Handler `optional:"true"`
+	SetupHandler     *setup.Handler     `optional:"true"`
+	SessionManager   *session.Manager
+	SessionService   session.SessionService `optional:"true"`
+	RateLimitStore   ratelimit.Store
+	Inertia          *inertia.Service
+	JWTService       *jwtservice.Service    `optional:"true"`
+	UserProvider     jwtshared.UserProvider `optional:"true"`
+	AuthService      *auth.Service          `optional:"true"`
+	TOTPService      *totp.Service          `optional:"true"`
+	Logger           *logging.Service       `optional:"true"`
+	Config           *config.Config
 }
 
 func RegisterRoutes(params RegisterRoutesParams) {
@@ -169,6 +171,37 @@ func RegisterRoutes(params RegisterRoutesParams) {
 			admin.GET("/devices/:id/edit", params.DeviceHandler.ShowEditDevice)
 			admin.POST("/devices/:id", params.DeviceHandler.UpdateDevice)
 			admin.POST("/devices/:id/delete", params.DeviceHandler.DeleteDevice)
+		}
+
+		// Provider configuration management
+		if params.ProvidersHandler != nil {
+			admin.GET("/llm-configs", params.ProvidersHandler.ListLLMConfigs)
+			admin.GET("/llm-configs/create", params.ProvidersHandler.ShowCreateLLMConfig)
+			admin.POST("/llm-configs", params.ProvidersHandler.CreateLLMConfig)
+			admin.GET("/llm-configs/:id/edit", params.ProvidersHandler.ShowEditLLMConfig)
+			admin.POST("/llm-configs/:id", params.ProvidersHandler.UpdateLLMConfig)
+			admin.POST("/llm-configs/:id/delete", params.ProvidersHandler.DeleteLLMConfig)
+
+			admin.GET("/stt-configs", params.ProvidersHandler.ListSTTConfigs)
+			admin.GET("/stt-configs/create", params.ProvidersHandler.ShowCreateSTTConfig)
+			admin.POST("/stt-configs", params.ProvidersHandler.CreateSTTConfig)
+			admin.GET("/stt-configs/:id/edit", params.ProvidersHandler.ShowEditSTTConfig)
+			admin.POST("/stt-configs/:id", params.ProvidersHandler.UpdateSTTConfig)
+			admin.POST("/stt-configs/:id/delete", params.ProvidersHandler.DeleteSTTConfig)
+
+			admin.GET("/tts-configs", params.ProvidersHandler.ListTTSConfigs)
+			admin.GET("/tts-configs/create", params.ProvidersHandler.ShowCreateTTSConfig)
+			admin.POST("/tts-configs", params.ProvidersHandler.CreateTTSConfig)
+			admin.GET("/tts-configs/:id/edit", params.ProvidersHandler.ShowEditTTSConfig)
+			admin.POST("/tts-configs/:id", params.ProvidersHandler.UpdateTTSConfig)
+			admin.POST("/tts-configs/:id/delete", params.ProvidersHandler.DeleteTTSConfig)
+
+			admin.GET("/vad-configs", params.ProvidersHandler.ListVADConfigs)
+			admin.GET("/vad-configs/create", params.ProvidersHandler.ShowCreateVADConfig)
+			admin.POST("/vad-configs", params.ProvidersHandler.CreateVADConfig)
+			admin.GET("/vad-configs/:id/edit", params.ProvidersHandler.ShowEditVADConfig)
+			admin.POST("/vad-configs/:id", params.ProvidersHandler.UpdateVADConfig)
+			admin.POST("/vad-configs/:id/delete", params.ProvidersHandler.DeleteVADConfig)
 		}
 	}
 

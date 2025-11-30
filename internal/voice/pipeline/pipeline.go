@@ -73,19 +73,19 @@ type AudioHandler func(data []byte, end bool) error
 type Pipeline struct {
 	config Config
 
-	vadDetector vad.Detector
-	sttProvider stt.Provider
-	llmProvider llm.Provider
-	ttsProvider tts.Provider
+	vadDetector  vad.Detector
+	sttProvider  stt.Provider
+	llmProvider  llm.Provider
+	ttsProvider  tts.Provider
 	toolRegistry *tools.Registry
 
-	mu            sync.Mutex
-	state         State
-	audioBuffer   *bytes.Buffer
-	conversation  []llm.Message
-	audioHandler  AudioHandler
-	ctx           context.Context
-	cancel        context.CancelFunc
+	mu           sync.Mutex
+	state        State
+	audioBuffer  *bytes.Buffer
+	conversation []llm.Message
+	audioHandler AudioHandler
+	ctx          context.Context
+	cancel       context.CancelFunc
 }
 
 func New(config Config) *Pipeline {

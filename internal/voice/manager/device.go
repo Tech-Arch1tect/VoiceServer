@@ -49,13 +49,13 @@ func (s DeviceState) String() string {
 }
 
 type DeviceConfig struct {
-	ID             string
-	Name           string
-	Host           string
-	Port           int
-	EncryptionKey  string
-	SystemPrompt   string
-	Debug          bool
+	ID            string
+	Name          string
+	Host          string
+	Port          int
+	EncryptionKey string
+	SystemPrompt  string
+	Debug         bool
 }
 
 type ProviderConfig struct {

@@ -3,6 +3,7 @@ package main
 import (
 	"brx-starter-kit/handlers"
 	"brx-starter-kit/internal/device"
+	providercfg "brx-starter-kit/internal/providers"
 	"brx-starter-kit/internal/rbac"
 	"brx-starter-kit/internal/setup"
 	"brx-starter-kit/models"
@@ -56,6 +57,8 @@ func main() {
 			fx.Provide(rbac.NewAPIHandler),
 			fx.Provide(device.NewService),
 			fx.Provide(device.NewHandler),
+			fx.Provide(providercfg.NewService),
+			fx.Provide(providercfg.NewHandler),
 			fx.Provide(setup.NewService),
 			fx.Provide(setup.NewHandler),
 			fx.Provide(handlers.NewDashboardHandler),
