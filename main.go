@@ -1,11 +1,15 @@
 package main
 
 import (
+	"context"
+	"time"
+
 	"brx-starter-kit/handlers"
 	"brx-starter-kit/internal/device"
 	providercfg "brx-starter-kit/internal/providers"
 	"brx-starter-kit/internal/rbac"
 	"brx-starter-kit/internal/setup"
+	"brx-starter-kit/internal/voice/runtime"
 	"brx-starter-kit/models"
 	"brx-starter-kit/providers"
 	"brx-starter-kit/routes"
@@ -74,11 +78,31 @@ func main() {
 				providers.NewUserProvider,
 				fx.As(new(jwtshared.UserProvider)),
 			)),
+			fx.Provide(func(db *gorm.DB) *runtime.Service {
+				runtimeCfg := runtime.Config{
+					Debug:             cfg.Voice.Debug,
+					AutoConnect:       cfg.Voice.AutoConnect,
+					ReconnectInterval: time.Duration(cfg.Voice.ReconnectInterval) * time.Second,
+					MaxReconnectTries: cfg.Voice.MaxReconnectTries,
+				}
+				return runtime.NewService(db, runtimeCfg)
+			}),
 			fx.Invoke(routes.RegisterRoutes),
 			fx.Invoke(func(db *gorm.DB) {
 				if err := seeds.SeedRBACData(db); err != nil {
 					panic(err)
 				}
+			}),
+			fx.Invoke(func(lc fx.Lifecycle, svc *runtime.Service) {
+				lc.Append(fx.Hook{
+					OnStart: func(ctx context.Context) error {
+						return svc.Start(ctx)
+					},
+					OnStop: func(ctx context.Context) error {
+						svc.Stop()
+						return nil
+					},
+				})
 			}),
 		).
 		Build()

@@ -3,8 +3,10 @@ package runtime
 import (
 	"context"
 	"fmt"
+	"log"
 	"strconv"
 	"sync"
+	"time"
 
 	"brx-starter-kit/internal/voice/factory"
 	"brx-starter-kit/internal/voice/manager"
@@ -13,52 +15,164 @@ import (
 	"gorm.io/gorm"
 )
 
+type Config struct {
+	Debug             bool
+	AutoConnect       bool
+	ReconnectInterval time.Duration
+	MaxReconnectTries int
+}
+
+func DefaultConfig() Config {
+	return Config{
+		Debug:             false,
+		AutoConnect:       true,
+		ReconnectInterval: 30 * time.Second,
+		MaxReconnectTries: 0,
+	}
+}
+
 type Service struct {
 	db      *gorm.DB
 	manager *manager.Manager
 	factory *factory.Factory
-	mu      sync.RWMutex
-	debug   bool
+	config  Config
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+
+	mu            sync.RWMutex
+	reconnectInfo map[uint]*reconnectState
 }
 
-func NewService(db *gorm.DB, debug bool) *Service {
+type reconnectState struct {
+	tries    int
+	lastTry  time.Time
+	disabled bool
+}
+
+func NewService(db *gorm.DB, config Config) *Service {
 	return &Service{
-		db:      db,
-		manager: manager.New(debug),
-		factory: factory.New(db, debug),
-		debug:   debug,
+		db:            db,
+		manager:       manager.New(config.Debug),
+		factory:       factory.New(db, config.Debug),
+		config:        config,
+		reconnectInfo: make(map[uint]*reconnectState),
 	}
 }
 
-func (s *Service) Manager() *manager.Manager {
-	return s.manager
+func (s *Service) Start(ctx context.Context) error {
+	s.ctx, s.cancel = context.WithCancel(ctx)
+
+	if s.config.AutoConnect {
+		if err := s.connectEnabledDevices(); err != nil {
+			s.debugLog("Error during initial connect: %v", err)
+		}
+	}
+
+	s.wg.Add(1)
+	go s.reconnectLoop()
+
+	s.debugLog("Voice runtime service started")
+	return nil
 }
 
-func (s *Service) LoadDevice(ctx context.Context, deviceID uint) error {
-	var device models.Device
-	if err := s.db.First(&device, deviceID).Error; err != nil {
-		return fmt.Errorf("device not found: %w", err)
+func (s *Service) Stop() {
+	if s.cancel != nil {
+		s.cancel()
 	}
-
-	port, _ := strconv.Atoi(device.Port)
-	if port == 0 {
-		port = 6053
-	}
-
-	config := manager.DeviceConfig{
-		ID:            fmt.Sprintf("%d", device.ID),
-		Name:          device.Name,
-		Host:          device.Host,
-		Port:          port,
-		EncryptionKey: device.EncryptionKey,
-		Debug:         s.debug,
-	}
-
-	return s.manager.AddDevice(config)
+	s.wg.Wait()
+	s.manager.Close()
+	s.debugLog("Voice runtime service stopped")
 }
 
-func (s *Service) UnloadDevice(deviceID uint) error {
-	return s.manager.RemoveDevice(fmt.Sprintf("%d", deviceID))
+func (s *Service) connectEnabledDevices() error {
+	var devices []models.Device
+	if err := s.db.Where("enabled = ?", true).Find(&devices).Error; err != nil {
+		return err
+	}
+
+	for _, device := range devices {
+		if err := s.Connect(s.ctx, device.ID); err != nil {
+			s.debugLog("Failed to connect device %d (%s): %v", device.ID, device.Name, err)
+		}
+	}
+	return nil
+}
+
+func (s *Service) reconnectLoop() {
+	defer s.wg.Done()
+
+	ticker := time.NewTicker(s.config.ReconnectInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-ticker.C:
+			s.checkAndReconnect()
+		}
+	}
+}
+
+func (s *Service) checkAndReconnect() {
+	var devices []models.Device
+	if err := s.db.Where("enabled = ?", true).Find(&devices).Error; err != nil {
+		s.debugLog("Failed to fetch enabled devices: %v", err)
+		return
+	}
+
+	for _, device := range devices {
+		id := fmt.Sprintf("%d", device.ID)
+
+		dev, err := s.manager.GetDevice(id)
+		if err != nil {
+			s.tryReconnect(device)
+			continue
+		}
+
+		if dev.State == manager.DeviceStateError || dev.State == manager.DeviceStateDisconnected {
+			s.tryReconnect(device)
+		}
+	}
+}
+
+func (s *Service) tryReconnect(device models.Device) {
+	s.mu.Lock()
+	state, exists := s.reconnectInfo[device.ID]
+	if !exists {
+		state = &reconnectState{}
+		s.reconnectInfo[device.ID] = state
+	}
+
+	if state.disabled {
+		s.mu.Unlock()
+		return
+	}
+
+	if s.config.MaxReconnectTries > 0 && state.tries >= s.config.MaxReconnectTries {
+		s.debugLog("Device %d (%s) exceeded max reconnect tries", device.ID, device.Name)
+		state.disabled = true
+		s.mu.Unlock()
+		return
+	}
+
+	state.tries++
+	state.lastTry = time.Now()
+	s.mu.Unlock()
+
+	s.debugLog("Attempting reconnect for device %d (%s), attempt %d", device.ID, device.Name, state.tries)
+
+	if err := s.Connect(s.ctx, device.ID); err != nil {
+		s.debugLog("Reconnect failed for device %d: %v", device.ID, err)
+	} else {
+		s.mu.Lock()
+		state.tries = 0
+		state.disabled = false
+		s.mu.Unlock()
+		s.debugLog("Reconnect successful for device %d (%s)", device.ID, device.Name)
+	}
 }
 
 func (s *Service) Connect(ctx context.Context, deviceID uint) error {
@@ -75,7 +189,7 @@ func (s *Service) Connect(ctx context.Context, deviceID uint) error {
 	id := fmt.Sprintf("%d", deviceID)
 
 	if _, err := s.manager.GetDevice(id); err != nil {
-		if err := s.LoadDevice(ctx, deviceID); err != nil {
+		if err := s.loadDevice(&device); err != nil {
 			providers.Close()
 			return err
 		}
@@ -103,8 +217,42 @@ func (s *Service) Connect(ctx context.Context, deviceID uint) error {
 	return nil
 }
 
+func (s *Service) loadDevice(device *models.Device) error {
+	port, _ := strconv.Atoi(device.Port)
+	if port == 0 {
+		port = 6053
+	}
+
+	config := manager.DeviceConfig{
+		ID:            fmt.Sprintf("%d", device.ID),
+		Name:          device.Name,
+		Host:          device.Host,
+		Port:          port,
+		EncryptionKey: device.EncryptionKey,
+		Debug:         s.config.Debug,
+	}
+
+	return s.manager.AddDevice(config)
+}
+
 func (s *Service) Disconnect(deviceID uint) error {
+	s.mu.Lock()
+	if state, exists := s.reconnectInfo[deviceID]; exists {
+		state.disabled = true
+	}
+	s.mu.Unlock()
+
 	return s.manager.Disconnect(fmt.Sprintf("%d", deviceID))
+}
+
+func (s *Service) EnableReconnect(deviceID uint) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if state, exists := s.reconnectInfo[deviceID]; exists {
+		state.disabled = false
+		state.tries = 0
+	}
 }
 
 func (s *Service) GetStatus(deviceID uint) *DeviceStatus {
@@ -153,23 +301,10 @@ func (s *Service) Announce(deviceID uint, text string, startConversation bool) e
 	return s.manager.Announce(fmt.Sprintf("%d", deviceID), text, startConversation)
 }
 
-func (s *Service) ConnectEnabled(ctx context.Context) error {
-	var devices []models.Device
-	if err := s.db.Where("enabled = ?", true).Find(&devices).Error; err != nil {
-		return err
+func (s *Service) debugLog(format string, args ...any) {
+	if s.config.Debug {
+		log.Printf("[VoiceRuntime] "+format, args...)
 	}
-
-	var lastErr error
-	for _, device := range devices {
-		if err := s.Connect(ctx, device.ID); err != nil {
-			lastErr = err
-		}
-	}
-	return lastErr
-}
-
-func (s *Service) Close() {
-	s.manager.Close()
 }
 
 type DeviceStatus struct {
