@@ -173,7 +173,7 @@ func (f *Factory) createOpenAILLM(configID uint) (llm.Provider, string, error) {
 	return provider, config.SystemPrompt, err
 }
 
-func (f *Factory) CreateToolRegistry(deviceTools []string) *tools.Registry {
+func (f *Factory) CreateToolRegistry(mcpServerNames []string) *tools.Registry {
 	registry := tools.NewRegistry()
 
 	builtin.RegisterAll(registry)
@@ -181,13 +181,17 @@ func (f *Factory) CreateToolRegistry(deviceTools []string) *tools.Registry {
 
 	mcpCount := 0
 	if f.mcpManager != nil {
-		mcpCount = f.mcpManager.RegisterAllTools(registry)
+		if len(mcpServerNames) > 0 {
+			mcpCount = f.mcpManager.RegisterToolsFromServers(registry, mcpServerNames)
+		}
+
 	}
 
 	if f.logger != nil {
 		f.logger.Info("Tool registry created",
 			zap.Int("builtinCount", builtinCount),
 			zap.Int("mcpCount", mcpCount),
+			zap.Strings("mcpServers", mcpServerNames),
 			zap.Int("totalCount", len(registry.Definitions())))
 	}
 
@@ -252,10 +256,37 @@ func (f *Factory) CreateFromDevice(device *models.Device) (*ProvidersFromDevice,
 		zap.Bool("hasLLM", result.LLM != nil),
 		zap.Int("systemPromptLength", len(result.SystemPrompt)))
 
-	result.ToolRegistry = f.CreateToolRegistry(nil)
-	f.logger.Info("All providers created successfully")
+	mcpServerNames := f.getMCPServerNamesForDevice(device)
+	result.ToolRegistry = f.CreateToolRegistry(mcpServerNames)
+	f.logger.Info("All providers created successfully",
+		zap.Int("mcpServerCount", len(mcpServerNames)))
 
 	return result, nil
+}
+
+func (f *Factory) getMCPServerNamesForDevice(device *models.Device) []string {
+
+	if len(device.MCPServers) > 0 {
+		names := make([]string, len(device.MCPServers))
+		for i, server := range device.MCPServers {
+			names[i] = server.Name
+		}
+		return names
+	}
+
+	var deviceWithMCP models.Device
+	if err := f.db.Preload("MCPServers").First(&deviceWithMCP, device.ID).Error; err != nil {
+		f.logger.Warn("Failed to load MCP servers for device",
+			zap.Uint("deviceID", device.ID),
+			zap.Error(err))
+		return nil
+	}
+
+	names := make([]string, len(deviceWithMCP.MCPServers))
+	for i, server := range deviceWithMCP.MCPServers {
+		names[i] = server.Name
+	}
+	return names
 }
 
 func (p *ProvidersFromDevice) Close() {

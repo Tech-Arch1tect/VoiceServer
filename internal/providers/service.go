@@ -109,3 +109,56 @@ func (s *Service) UpdateVADConfig(config *models.WebRTCVADConfig) error {
 func (s *Service) DeleteVADConfig(id uint) error {
 	return s.db.Delete(&models.WebRTCVADConfig{}, id).Error
 }
+
+func (s *Service) GetAllMCPServers() ([]models.MCPServerConfig, error) {
+	var configs []models.MCPServerConfig
+	err := s.db.Order("name ASC").Find(&configs).Error
+	return configs, err
+}
+
+func (s *Service) GetMCPServer(id uint) (*models.MCPServerConfig, error) {
+	var config models.MCPServerConfig
+	err := s.db.First(&config, id).Error
+	return &config, err
+}
+
+func (s *Service) CreateMCPServer(config *models.MCPServerConfig) error {
+	return s.db.Create(config).Error
+}
+
+func (s *Service) UpdateMCPServer(config *models.MCPServerConfig) error {
+	return s.db.Save(config).Error
+}
+
+func (s *Service) DeleteMCPServer(id uint) error {
+
+	if err := s.db.Where("mcp_server_config_id = ?", id).Delete(&models.DeviceMCPServer{}).Error; err != nil {
+		return err
+	}
+	return s.db.Delete(&models.MCPServerConfig{}, id).Error
+}
+
+func (s *Service) GetMCPServersForDevice(deviceID uint) ([]models.MCPServerConfig, error) {
+	var device models.Device
+	err := s.db.Preload("MCPServers").First(&device, deviceID).Error
+	if err != nil {
+		return nil, err
+	}
+	return device.MCPServers, nil
+}
+
+func (s *Service) SetDeviceMCPServers(deviceID uint, mcpServerIDs []uint) error {
+	var device models.Device
+	if err := s.db.First(&device, deviceID).Error; err != nil {
+		return err
+	}
+
+	var servers []models.MCPServerConfig
+	if len(mcpServerIDs) > 0 {
+		if err := s.db.Where("id IN ?", mcpServerIDs).Find(&servers).Error; err != nil {
+			return err
+		}
+	}
+
+	return s.db.Model(&device).Association("MCPServers").Replace(servers)
+}

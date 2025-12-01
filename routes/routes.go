@@ -202,6 +202,14 @@ func RegisterRoutes(params RegisterRoutesParams) {
 			admin.GET("/vad-configs/:id/edit", params.ProvidersHandler.ShowEditVADConfig)
 			admin.POST("/vad-configs/:id", params.ProvidersHandler.UpdateVADConfig)
 			admin.POST("/vad-configs/:id/delete", params.ProvidersHandler.DeleteVADConfig)
+
+			// MCP server configuration management
+			admin.GET("/mcp-servers", params.ProvidersHandler.ListMCPServers)
+			admin.GET("/mcp-servers/create", params.ProvidersHandler.ShowCreateMCPServer)
+			admin.POST("/mcp-servers", params.ProvidersHandler.CreateMCPServer)
+			admin.GET("/mcp-servers/:id/edit", params.ProvidersHandler.ShowEditMCPServer)
+			admin.POST("/mcp-servers/:id", params.ProvidersHandler.UpdateMCPServer)
+			admin.POST("/mcp-servers/:id/delete", params.ProvidersHandler.DeleteMCPServer)
 		}
 	}
 

@@ -136,3 +136,41 @@ func ConvertVADConfigToInfo(c models.WebRTCVADConfig) VADConfigInfo {
 		CreatedAt:           c.CreatedAt.Format(time.RFC3339),
 	}
 }
+
+type MCPServerInfo struct {
+	ID             uint   `json:"id"`
+	Name           string `json:"name"`
+	Transport      string `json:"transport"`
+	Command        string `json:"command,omitempty"`
+	Args           string `json:"args,omitempty"`
+	URL            string `json:"url,omitempty"`
+	ConnectTimeout int    `json:"connect_timeout"`
+	Enabled        bool   `json:"enabled"`
+	CreatedAt      string `json:"created_at"`
+}
+
+type MCPServerRequest struct {
+	Name           string `json:"name" form:"name"`
+	Transport      string `json:"transport" form:"transport"`
+	Command        string `json:"command" form:"command"`
+	Args           string `json:"args" form:"args"`
+	Env            string `json:"env" form:"env"`
+	URL            string `json:"url" form:"url"`
+	Headers        string `json:"headers" form:"headers"`
+	ConnectTimeout int    `json:"connect_timeout" form:"connect_timeout"`
+	Enabled        bool   `json:"enabled" form:"enabled"`
+}
+
+func ConvertMCPServerToInfo(c models.MCPServerConfig) MCPServerInfo {
+	return MCPServerInfo{
+		ID:             c.ID,
+		Name:           c.Name,
+		Transport:      c.Transport,
+		Command:        c.Command,
+		Args:           c.Args,
+		URL:            c.URL,
+		ConnectTimeout: c.ConnectTimeout,
+		Enabled:        c.Enabled,
+		CreatedAt:      c.CreatedAt.Format(time.RFC3339),
+	}
+}

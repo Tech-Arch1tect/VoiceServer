@@ -133,3 +133,57 @@ func (s *Service) GetVADConfigName(providerType string, configID *uint) string {
 	}
 	return ""
 }
+
+func (s *Service) GetAllMCPServers() ([]models.MCPServerConfig, error) {
+	var configs []models.MCPServerConfig
+	err := s.db.Order("name ASC").Find(&configs).Error
+	return configs, err
+}
+
+func (s *Service) GetByIDWithMCPServers(id uint) (*models.Device, error) {
+	var device models.Device
+	err := s.db.Preload("MCPServers").First(&device, id).Error
+	if err != nil {
+		return nil, err
+	}
+	return &device, nil
+}
+
+func (s *Service) GetMCPServerNames(deviceID uint) string {
+	device, err := s.GetByIDWithMCPServers(deviceID)
+	if err != nil || len(device.MCPServers) == 0 {
+		return ""
+	}
+	names := make([]string, len(device.MCPServers))
+	for i, server := range device.MCPServers {
+		names[i] = server.Name
+	}
+	return joinStrings(names, ", ")
+}
+
+func (s *Service) SetDeviceMCPServers(deviceID uint, mcpServerIDs []uint) error {
+	var device models.Device
+	if err := s.db.First(&device, deviceID).Error; err != nil {
+		return err
+	}
+
+	var servers []models.MCPServerConfig
+	if len(mcpServerIDs) > 0 {
+		if err := s.db.Where("id IN ?", mcpServerIDs).Find(&servers).Error; err != nil {
+			return err
+		}
+	}
+
+	return s.db.Model(&device).Association("MCPServers").Replace(servers)
+}
+
+func joinStrings(strs []string, sep string) string {
+	if len(strs) == 0 {
+		return ""
+	}
+	result := strs[0]
+	for i := 1; i < len(strs); i++ {
+		result += sep + strs[i]
+	}
+	return result
+}

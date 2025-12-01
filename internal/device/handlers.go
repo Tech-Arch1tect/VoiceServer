@@ -47,14 +47,17 @@ func (h *Handler) ShowCreateDevice(c echo.Context) error {
 	ttsConfigs, _ := h.svc.GetAllTTSConfigs()
 	llmConfigs, _ := h.svc.GetAllLLMConfigs()
 	vadConfigs, _ := h.svc.GetAllVADConfigs()
+	mcpServers, _ := h.svc.GetAllMCPServers()
 
 	return h.inertiaSvc.Render(c, "Admin/DeviceForm", map[string]any{
-		"title":      "Create Device",
-		"device":     nil,
-		"sttConfigs": convertSTTConfigs(sttConfigs),
-		"ttsConfigs": convertTTSConfigs(ttsConfigs),
-		"llmConfigs": convertLLMConfigs(llmConfigs),
-		"vadConfigs": convertVADConfigs(vadConfigs),
+		"title":          "Create Device",
+		"device":         nil,
+		"sttConfigs":     convertSTTConfigs(sttConfigs),
+		"ttsConfigs":     convertTTSConfigs(ttsConfigs),
+		"llmConfigs":     convertLLMConfigs(llmConfigs),
+		"vadConfigs":     convertVADConfigs(vadConfigs),
+		"mcpServers":     convertMCPServers(mcpServers),
+		"selectedMcpIds": []uint{},
 	})
 }
 
@@ -90,6 +93,13 @@ func (h *Handler) CreateDevice(c echo.Context) error {
 		return c.Redirect(http.StatusFound, "/admin/devices/create")
 	}
 
+	if len(req.MCPServerIDs) > 0 {
+		if err := h.svc.SetDeviceMCPServers(device.ID, req.MCPServerIDs); err != nil {
+			session.AddFlashError(c, "Device created but failed to set MCP servers")
+			return c.Redirect(http.StatusFound, "/admin/devices")
+		}
+	}
+
 	session.AddFlashSuccess(c, "Device created successfully")
 	return c.Redirect(http.StatusFound, "/admin/devices")
 }
@@ -100,7 +110,7 @@ func (h *Handler) ShowEditDevice(c echo.Context) error {
 		return echo.NewHTTPError(http.StatusBadRequest, "invalid device ID")
 	}
 
-	device, err := h.svc.GetByID(uint(id))
+	device, err := h.svc.GetByIDWithMCPServers(uint(id))
 	if err != nil {
 		return echo.NewHTTPError(http.StatusNotFound, "device not found")
 	}
@@ -109,14 +119,22 @@ func (h *Handler) ShowEditDevice(c echo.Context) error {
 	ttsConfigs, _ := h.svc.GetAllTTSConfigs()
 	llmConfigs, _ := h.svc.GetAllLLMConfigs()
 	vadConfigs, _ := h.svc.GetAllVADConfigs()
+	mcpServers, _ := h.svc.GetAllMCPServers()
+
+	selectedMcpIds := make([]uint, len(device.MCPServers))
+	for i, server := range device.MCPServers {
+		selectedMcpIds[i] = server.ID
+	}
 
 	return h.inertiaSvc.Render(c, "Admin/DeviceForm", map[string]any{
-		"title":      "Edit Device",
-		"device":     dto.ConvertDeviceToDeviceInfo(*device),
-		"sttConfigs": convertSTTConfigs(sttConfigs),
-		"ttsConfigs": convertTTSConfigs(ttsConfigs),
-		"llmConfigs": convertLLMConfigs(llmConfigs),
-		"vadConfigs": convertVADConfigs(vadConfigs),
+		"title":          "Edit Device",
+		"device":         dto.ConvertDeviceToDeviceInfo(*device),
+		"sttConfigs":     convertSTTConfigs(sttConfigs),
+		"ttsConfigs":     convertTTSConfigs(ttsConfigs),
+		"llmConfigs":     convertLLMConfigs(llmConfigs),
+		"vadConfigs":     convertVADConfigs(vadConfigs),
+		"mcpServers":     convertMCPServers(mcpServers),
+		"selectedMcpIds": selectedMcpIds,
 	})
 }
 
@@ -153,6 +171,11 @@ func (h *Handler) UpdateDevice(c echo.Context) error {
 	if err := h.svc.Update(device); err != nil {
 		session.AddFlashError(c, "Failed to update device")
 		return c.Redirect(http.StatusFound, "/admin/devices/"+c.Param("id")+"/edit")
+	}
+
+	if err := h.svc.SetDeviceMCPServers(device.ID, req.MCPServerIDs); err != nil {
+		session.AddFlashError(c, "Device updated but failed to set MCP servers")
+		return c.Redirect(http.StatusFound, "/admin/devices")
 	}
 
 	session.AddFlashSuccess(c, "Device updated successfully")
@@ -203,6 +226,26 @@ func convertVADConfigs(configs []models.WebRTCVADConfig) []dto.ProviderOption {
 	options := make([]dto.ProviderOption, len(configs))
 	for i, c := range configs {
 		options[i] = dto.ProviderOption{ID: c.ID, Name: c.Name, Type: models.VADProviderWebRTC}
+	}
+	return options
+}
+
+type MCPServerOption struct {
+	ID        uint   `json:"id"`
+	Name      string `json:"name"`
+	Transport string `json:"transport"`
+	Enabled   bool   `json:"enabled"`
+}
+
+func convertMCPServers(configs []models.MCPServerConfig) []MCPServerOption {
+	options := make([]MCPServerOption, len(configs))
+	for i, c := range configs {
+		options[i] = MCPServerOption{
+			ID:        c.ID,
+			Name:      c.Name,
+			Transport: c.Transport,
+			Enabled:   c.Enabled,
+		}
 	}
 	return options
 }

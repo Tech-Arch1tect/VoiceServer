@@ -9,6 +9,13 @@ interface ProviderOption {
   type: string;
 }
 
+interface MCPServerOption {
+  id: number;
+  name: string;
+  transport: string;
+  enabled: boolean;
+}
+
 interface Device {
   id: number;
   name: string;
@@ -32,6 +39,8 @@ interface Props {
   ttsConfigs: ProviderOption[];
   llmConfigs: ProviderOption[];
   vadConfigs: ProviderOption[];
+  mcpServers: MCPServerOption[];
+  selectedMcpIds: number[];
   csrfToken?: string;
 }
 
@@ -42,6 +51,8 @@ export default function DeviceForm({
   ttsConfigs,
   llmConfigs,
   vadConfigs,
+  mcpServers,
+  selectedMcpIds,
   csrfToken,
 }: Props) {
   const isEdit = device !== null;
@@ -64,6 +75,7 @@ export default function DeviceForm({
     vad_provider_type:
       device?.vad_provider_type || (vadConfigs.length > 0 ? vadConfigs[0].type : ''),
     vad_config_id: device?.vad_config_id || (vadConfigs.length > 0 ? vadConfigs[0].id : null),
+    mcp_server_ids: selectedMcpIds || [],
   });
 
   const [processing, setProcessing] = useState(false);
@@ -97,6 +109,14 @@ export default function DeviceForm({
         [`${category}_config_id`]: null,
       });
     }
+  };
+
+  const handleMcpToggle = (serverId: number) => {
+    const current = formData.mcp_server_ids;
+    const updated = current.includes(serverId)
+      ? current.filter((id) => id !== serverId)
+      : [...current, serverId];
+    setFormData({ ...formData, mcp_server_ids: updated });
   };
 
   return (
@@ -292,6 +312,77 @@ export default function DeviceForm({
                   the device can function.
                 </p>
               )}
+          </div>
+
+          <div className="border-t border-gray-200 dark:border-gray-700 pt-6">
+            <h3 className="text-lg font-medium text-gray-900 dark:text-white mb-4">MCP Servers</h3>
+            <p className="text-sm text-gray-500 dark:text-gray-400 mb-4">
+              Select which MCP (Model Context Protocol) servers this device should use for external
+              tool access.
+            </p>
+
+            {mcpServers.length > 0 ? (
+              <div className="space-y-3">
+                {mcpServers.map((server) => (
+                  <div
+                    key={server.id}
+                    className={`flex items-center justify-between p-3 rounded-lg border ${
+                      formData.mcp_server_ids.includes(server.id)
+                        ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-900/20'
+                        : 'border-gray-200 dark:border-gray-700'
+                    }`}
+                  >
+                    <div className="flex items-center">
+                      <input
+                        type="checkbox"
+                        id={`mcp-${server.id}`}
+                        checked={formData.mcp_server_ids.includes(server.id)}
+                        onChange={() => handleMcpToggle(server.id)}
+                        disabled={!server.enabled}
+                        className="h-4 w-4 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <label
+                        htmlFor={`mcp-${server.id}`}
+                        className={`ml-3 block text-sm font-medium ${
+                          server.enabled
+                            ? 'text-gray-700 dark:text-gray-300'
+                            : 'text-gray-400 dark:text-gray-500'
+                        }`}
+                      >
+                        {server.name}
+                      </label>
+                    </div>
+                    <div className="flex items-center space-x-2">
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${
+                          server.transport === 'stdio'
+                            ? 'bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200'
+                            : 'bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200'
+                        }`}
+                      >
+                        {server.transport.toUpperCase()}
+                      </span>
+                      {!server.enabled && (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400">
+                          Disabled
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-sm text-gray-500 dark:text-gray-400">
+                No MCP servers configured.{' '}
+                <a
+                  href="/admin/mcp-servers/create"
+                  className="text-indigo-600 dark:text-indigo-400 hover:underline"
+                >
+                  Create one
+                </a>{' '}
+                to enable external tool access.
+              </p>
+            )}
           </div>
 
           <div className="flex justify-end space-x-3 pt-4">

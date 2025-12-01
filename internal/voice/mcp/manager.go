@@ -95,6 +95,34 @@ func (m *Manager) RegisterAllTools(registry *tools.Registry) int {
 	return totalCount
 }
 
+func (m *Manager) RegisterToolsFromServers(registry *tools.Registry, serverNames []string) int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	totalCount := 0
+	for _, name := range serverNames {
+		server, exists := m.servers[name]
+		if !exists {
+			if m.logger != nil {
+				m.logger.Warn("MCP server not connected, skipping tool registration",
+					zap.String("server", name))
+			}
+			continue
+		}
+
+		count := RegisterServerTools(server, registry)
+		totalCount += count
+
+		if m.logger != nil {
+			m.logger.Info("Registered MCP tools for device",
+				zap.String("server", name),
+				zap.Int("count", count))
+		}
+	}
+
+	return totalCount
+}
+
 func (m *Manager) Close() error {
 	m.mu.Lock()
 	servers := make([]*Server, 0, len(m.servers))

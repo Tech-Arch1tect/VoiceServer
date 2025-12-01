@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"sync"
@@ -88,16 +89,10 @@ func (s *Service) Start(ctx context.Context) error {
 	s.logger.Info("Starting voice runtime service",
 		zap.Bool("debug", s.config.Debug),
 		zap.Bool("autoConnect", s.config.AutoConnect),
-		zap.Duration("reconnectInterval", s.config.ReconnectInterval),
-		zap.Int("mcpServerCount", len(s.config.MCPServers)))
+		zap.Duration("reconnectInterval", s.config.ReconnectInterval))
 
-	if len(s.config.MCPServers) > 0 {
-		s.logger.Info("Connecting to MCP servers...")
-		if err := s.mcpManager.ConnectAll(s.ctx, s.config.MCPServers); err != nil {
-			s.logger.Error("Error connecting MCP servers", zap.Error(err))
-		}
-		s.logger.Info("MCP servers connected",
-			zap.Int("connectedCount", len(s.mcpManager.Servers())))
+	if err := s.connectEnabledMCPServers(); err != nil {
+		s.logger.Error("Error connecting MCP servers", zap.Error(err))
 	}
 
 	if s.config.AutoConnect {
@@ -112,6 +107,76 @@ func (s *Service) Start(ctx context.Context) error {
 
 	s.logger.Info("Voice runtime service started")
 	return nil
+}
+
+func (s *Service) connectEnabledMCPServers() error {
+	var mcpConfigs []models.MCPServerConfig
+	if err := s.db.Where("enabled = ?", true).Find(&mcpConfigs).Error; err != nil {
+		return fmt.Errorf("failed to load MCP servers: %w", err)
+	}
+
+	if len(mcpConfigs) == 0 {
+		s.logger.Info("No enabled MCP servers found")
+		return nil
+	}
+
+	s.logger.Info("Found enabled MCP servers", zap.Int("count", len(mcpConfigs)))
+
+	configs := make([]mcp.ServerConfig, len(mcpConfigs))
+	for i, cfg := range mcpConfigs {
+		configs[i] = s.convertDBMCPConfig(cfg)
+	}
+
+	if err := s.mcpManager.ConnectAll(s.ctx, configs); err != nil {
+		return err
+	}
+
+	s.logger.Info("MCP servers connected",
+		zap.Int("connectedCount", len(s.mcpManager.Servers())))
+	return nil
+}
+
+func (s *Service) convertDBMCPConfig(cfg models.MCPServerConfig) mcp.ServerConfig {
+	config := mcp.ServerConfig{
+		Name:           cfg.Name,
+		Enabled:        cfg.Enabled,
+		ConnectTimeout: time.Duration(cfg.ConnectTimeout) * time.Second,
+	}
+
+	if cfg.Transport == models.MCPTransportHTTP {
+		config.Transport = mcp.TransportHTTP
+		config.URL = cfg.URL
+	} else {
+		config.Transport = mcp.TransportStdio
+		config.Command = cfg.Command
+	}
+
+	if cfg.Args != "" {
+
+		if len(cfg.Args) > 0 && cfg.Args[0] == '[' {
+
+			var args []string
+			if err := parseJSONArray(cfg.Args, &args); err == nil {
+				config.Args = args
+			}
+		}
+	}
+
+	if cfg.Env != "" {
+		var env map[string]string
+		if err := parseJSONObject(cfg.Env, &env); err == nil {
+			config.Env = env
+		}
+	}
+
+	if cfg.Headers != "" {
+		var headers map[string]string
+		if err := parseJSONObject(cfg.Headers, &headers); err == nil {
+			config.Headers = headers
+		}
+	}
+
+	return config
 }
 
 func (s *Service) Stop() {
@@ -476,4 +541,12 @@ func errorString(err error) string {
 		return err.Error()
 	}
 	return ""
+}
+
+func parseJSONArray(s string, v *[]string) error {
+	return json.Unmarshal([]byte(s), v)
+}
+
+func parseJSONObject(s string, v *map[string]string) error {
+	return json.Unmarshal([]byte(s), v)
 }

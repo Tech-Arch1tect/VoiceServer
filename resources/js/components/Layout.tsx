@@ -26,6 +26,7 @@ export default function Layout({ children }: LayoutProps) {
           { name: 'STT', href: '/admin/stt-configs' },
           { name: 'TTS', href: '/admin/tts-configs' },
           { name: 'VAD', href: '/admin/vad-configs' },
+          { name: 'MCP', href: '/admin/mcp-servers' },
           { name: 'Users', href: '/admin/users' },
         ]
       : []),

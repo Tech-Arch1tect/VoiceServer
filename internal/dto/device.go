@@ -49,6 +49,8 @@ type DeviceCreateRequest struct {
 
 	VADProviderType string `json:"vad_provider_type"`
 	VADConfigID     *uint  `json:"vad_config_id"`
+
+	MCPServerIDs []uint `json:"mcp_server_ids"`
 }
 
 type DeviceUpdateRequest struct {
@@ -68,6 +70,8 @@ type DeviceUpdateRequest struct {
 
 	VADProviderType string `json:"vad_provider_type"`
 	VADConfigID     *uint  `json:"vad_config_id"`
+
+	MCPServerIDs []uint `json:"mcp_server_ids"`
 }
 
 type ProviderOption struct {

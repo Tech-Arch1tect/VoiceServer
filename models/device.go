@@ -23,4 +23,6 @@ type Device struct {
 
 	VADProviderType string `json:"vad_provider_type"`
 	VADConfigID     *uint  `json:"vad_config_id"`
+
+	MCPServers []MCPServerConfig `json:"mcp_servers,omitempty" gorm:"many2many:device_mcp_servers;"`
 }

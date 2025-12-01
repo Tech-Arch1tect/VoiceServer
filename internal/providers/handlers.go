@@ -535,3 +535,135 @@ func (h *Handler) DeleteVADConfig(c echo.Context) error {
 	session.AddFlashSuccess(c, "Configuration deleted successfully")
 	return c.Redirect(http.StatusFound, "/admin/vad-configs")
 }
+
+func (h *Handler) ListMCPServers(c echo.Context) error {
+	configs, err := h.svc.GetAllMCPServers()
+	if err != nil {
+		return echo.NewHTTPError(http.StatusInternalServerError, "failed to fetch configs")
+	}
+
+	infos := make([]dto.MCPServerInfo, len(configs))
+	for i, cfg := range configs {
+		infos[i] = dto.ConvertMCPServerToInfo(cfg)
+	}
+
+	return h.inertiaSvc.Render(c, "Admin/MCPServers", map[string]any{
+		"title":   "MCP Server Configurations",
+		"configs": infos,
+	})
+}
+
+func (h *Handler) ShowCreateMCPServer(c echo.Context) error {
+	return h.inertiaSvc.Render(c, "Admin/MCPServerForm", map[string]any{
+		"title":  "Create MCP Server",
+		"config": nil,
+	})
+}
+
+func (h *Handler) CreateMCPServer(c echo.Context) error {
+	var req dto.MCPServerRequest
+	if err := c.Bind(&req); err != nil {
+		session.AddFlashError(c, "Invalid request")
+		return c.Redirect(http.StatusFound, "/admin/mcp-servers/create")
+	}
+
+	config := &models.MCPServerConfig{
+		Name:           req.Name,
+		Transport:      req.Transport,
+		Command:        req.Command,
+		Args:           req.Args,
+		Env:            req.Env,
+		URL:            req.URL,
+		Headers:        req.Headers,
+		ConnectTimeout: req.ConnectTimeout,
+		Enabled:        req.Enabled,
+	}
+
+	if config.Transport == "" {
+		config.Transport = models.MCPTransportStdio
+	}
+	if config.ConnectTimeout == 0 {
+		config.ConnectTimeout = 30
+	}
+
+	if err := h.svc.CreateMCPServer(config); err != nil {
+		session.AddFlashError(c, "Failed to create MCP server")
+		return c.Redirect(http.StatusFound, "/admin/mcp-servers/create")
+	}
+
+	session.AddFlashSuccess(c, "MCP server created successfully")
+	return c.Redirect(http.StatusFound, "/admin/mcp-servers")
+}
+
+func (h *Handler) ShowEditMCPServer(c echo.Context) error {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid ID")
+	}
+
+	config, err := h.svc.GetMCPServer(uint(id))
+	if err != nil {
+		return echo.NewHTTPError(http.StatusNotFound, "MCP server not found")
+	}
+
+	return h.inertiaSvc.Render(c, "Admin/MCPServerForm", map[string]any{
+		"title":  "Edit MCP Server",
+		"config": dto.ConvertMCPServerToInfo(*config),
+	})
+}
+
+func (h *Handler) UpdateMCPServer(c echo.Context) error {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil {
+		return echo.NewHTTPError(http.StatusBadRequest, "invalid ID")
+	}
+
+	config, err := h.svc.GetMCPServer(uint(id))
+	if err != nil {
+		return echo.NewHTTPError(http.StatusNotFound, "MCP server not found")
+	}
+
+	var req dto.MCPServerRequest
+	if err := c.Bind(&req); err != nil {
+		session.AddFlashError(c, "Invalid request")
+		return c.Redirect(http.StatusFound, "/admin/mcp-servers/"+c.Param("id")+"/edit")
+	}
+
+	config.Name = req.Name
+	config.Transport = req.Transport
+	config.Command = req.Command
+	config.Args = req.Args
+	if req.Env != "" {
+		config.Env = req.Env
+	}
+	config.URL = req.URL
+	if req.Headers != "" {
+		config.Headers = req.Headers
+	}
+	config.ConnectTimeout = req.ConnectTimeout
+	config.Enabled = req.Enabled
+
+	if err := h.svc.UpdateMCPServer(config); err != nil {
+		session.AddFlashError(c, "Failed to update MCP server")
+		return c.Redirect(http.StatusFound, "/admin/mcp-servers/"+c.Param("id")+"/edit")
+	}
+
+	session.AddFlashSuccess(c, "MCP server updated successfully")
+	return c.Redirect(http.StatusFound, "/admin/mcp-servers")
+}
+
+func (h *Handler) DeleteMCPServer(c echo.Context) error {
+	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil {
+		session.AddFlashError(c, "Invalid ID")
+		return c.Redirect(http.StatusFound, "/admin/mcp-servers")
+	}
+
+	if err := h.svc.DeleteMCPServer(uint(id)); err != nil {
+		session.AddFlashError(c, "Failed to delete MCP server")
+		return c.Redirect(http.StatusFound, "/admin/mcp-servers")
+	}
+
+	session.AddFlashSuccess(c, "MCP server deleted successfully")
+	return c.Redirect(http.StatusFound, "/admin/mcp-servers")
+}
