@@ -561,31 +561,37 @@ func (m *Manager) disconnectDevice(device *DeviceInstance) {
 	m.logger.Info("Disconnecting device", zap.String("deviceID", device.Config.ID))
 
 	device.mu.Lock()
-	defer device.mu.Unlock()
+	cancel := device.cancel
+	client := device.Client
+	pipe := device.Pipeline
+	audioSrv := device.audioServer
+	device.Client = nil
+	device.Pipeline = nil
+	device.audioServer = nil
+	device.mu.Unlock()
 
-	if device.cancel != nil {
-		device.cancel()
+	if cancel != nil {
+		cancel()
 	}
 
 	device.wg.Wait()
 
-	if device.Pipeline != nil {
-		device.Pipeline.StopSession(true)
-		device.Pipeline = nil
+	if client != nil {
+		client.Close()
 	}
 
-	if device.Client != nil {
-		device.Client.Close()
-		device.Client = nil
+	if pipe != nil {
+		pipe.StopSession(true)
 	}
 
-	if device.audioServer != nil {
-		device.audioServer.Stop()
-		device.audioServer = nil
+	if audioSrv != nil {
+		audioSrv.Stop()
 	}
 
+	device.mu.Lock()
 	device.State = DeviceStateDisconnected
 	device.Error = nil
+	device.mu.Unlock()
 
 	m.logger.Info("Device disconnected", zap.String("deviceID", device.Config.ID))
 }
