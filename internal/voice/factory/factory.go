@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"brx-starter-kit/internal/voice/llm"
+	"brx-starter-kit/internal/voice/mcp"
 	"brx-starter-kit/internal/voice/stt"
 	"brx-starter-kit/internal/voice/tools"
 	"brx-starter-kit/internal/voice/tools/builtin"
@@ -18,8 +19,9 @@ import (
 )
 
 type Factory struct {
-	db     *gorm.DB
-	logger *logging.Service
+	db         *gorm.DB
+	logger     *logging.Service
+	mcpManager *mcp.Manager
 }
 
 func New(db *gorm.DB, logger *logging.Service) *Factory {
@@ -27,6 +29,14 @@ func New(db *gorm.DB, logger *logging.Service) *Factory {
 		db:     db,
 		logger: logger,
 	}
+}
+
+func (f *Factory) SetMCPManager(manager *mcp.Manager) {
+	f.mcpManager = manager
+}
+
+func (f *Factory) MCPManager() *mcp.Manager {
+	return f.mcpManager
 }
 
 func (f *Factory) CreateVAD(providerType string, configID *uint) (vad.Detector, error) {
@@ -167,10 +177,18 @@ func (f *Factory) CreateToolRegistry(deviceTools []string) *tools.Registry {
 	registry := tools.NewRegistry()
 
 	builtin.RegisterAll(registry)
+	builtinCount := len(registry.Definitions())
+
+	mcpCount := 0
+	if f.mcpManager != nil {
+		mcpCount = f.mcpManager.RegisterAllTools(registry)
+	}
 
 	if f.logger != nil {
-		f.logger.Info("Tool registry created with builtins",
-			zap.Int("toolCount", len(registry.Definitions())))
+		f.logger.Info("Tool registry created",
+			zap.Int("builtinCount", builtinCount),
+			zap.Int("mcpCount", mcpCount),
+			zap.Int("totalCount", len(registry.Definitions())))
 	}
 
 	return registry

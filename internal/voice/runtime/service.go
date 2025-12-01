@@ -9,6 +9,7 @@ import (
 
 	"brx-starter-kit/internal/voice/factory"
 	"brx-starter-kit/internal/voice/manager"
+	"brx-starter-kit/internal/voice/mcp"
 	"brx-starter-kit/models"
 
 	"github.com/tech-arch1tect/brx/services/logging"
@@ -21,6 +22,7 @@ type Config struct {
 	AutoConnect       bool
 	ReconnectInterval time.Duration
 	MaxReconnectTries int
+	MCPServers        []mcp.ServerConfig
 }
 
 func DefaultConfig() Config {
@@ -29,15 +31,17 @@ func DefaultConfig() Config {
 		AutoConnect:       true,
 		ReconnectInterval: 30 * time.Second,
 		MaxReconnectTries: 0,
+		MCPServers:        nil,
 	}
 }
 
 type Service struct {
-	db      *gorm.DB
-	manager *manager.Manager
-	factory *factory.Factory
-	config  Config
-	logger  *logging.Service
+	db         *gorm.DB
+	manager    *manager.Manager
+	factory    *factory.Factory
+	mcpManager *mcp.Manager
+	config     Config
+	logger     *logging.Service
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -56,11 +60,15 @@ type reconnectState struct {
 
 func NewService(db *gorm.DB, config Config, logger *logging.Service) *Service {
 	mgr := manager.New(logger)
+	mcpMgr := mcp.NewManager(logger)
+	f := factory.New(db, logger)
+	f.SetMCPManager(mcpMgr)
 
 	s := &Service{
 		db:              db,
 		manager:         mgr,
-		factory:         factory.New(db, logger),
+		factory:         f,
+		mcpManager:      mcpMgr,
 		config:          config,
 		logger:          logger,
 		reconnectInfo:   make(map[uint]*reconnectState),
@@ -80,7 +88,17 @@ func (s *Service) Start(ctx context.Context) error {
 	s.logger.Info("Starting voice runtime service",
 		zap.Bool("debug", s.config.Debug),
 		zap.Bool("autoConnect", s.config.AutoConnect),
-		zap.Duration("reconnectInterval", s.config.ReconnectInterval))
+		zap.Duration("reconnectInterval", s.config.ReconnectInterval),
+		zap.Int("mcpServerCount", len(s.config.MCPServers)))
+
+	if len(s.config.MCPServers) > 0 {
+		s.logger.Info("Connecting to MCP servers...")
+		if err := s.mcpManager.ConnectAll(s.ctx, s.config.MCPServers); err != nil {
+			s.logger.Error("Error connecting MCP servers", zap.Error(err))
+		}
+		s.logger.Info("MCP servers connected",
+			zap.Int("connectedCount", len(s.mcpManager.Servers())))
+	}
 
 	if s.config.AutoConnect {
 		s.logger.Info("Auto-connect enabled, connecting to enabled devices...")
@@ -103,6 +121,13 @@ func (s *Service) Stop() {
 	}
 	s.wg.Wait()
 	s.manager.Close()
+
+	if s.mcpManager != nil {
+		if err := s.mcpManager.Close(); err != nil {
+			s.logger.Error("Error closing MCP manager", zap.Error(err))
+		}
+	}
+
 	s.logger.Info("Voice runtime service stopped")
 }
 
