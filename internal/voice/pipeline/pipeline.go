@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
+	"strings"
 	"sync"
 
 	"brx-starter-kit/internal/voice/llm"
@@ -16,6 +18,13 @@ import (
 	"github.com/tech-arch1tect/brx/services/logging"
 	"go.uber.org/zap"
 )
+
+var thinkTagsRegex = regexp.MustCompile(`(?s)<think>.*?</think>`)
+
+func stripThinkTags(response string) string {
+	result := thinkTagsRegex.ReplaceAllString(response, "")
+	return strings.TrimSpace(result)
+}
 
 var (
 	ErrPipelineNotRunning = errors.New("pipeline not running")
@@ -432,11 +441,12 @@ func (p *Pipeline) generateResponse(userInput string) (string, error) {
 		}
 
 		if len(resp.ToolCalls) == 0 {
+			content := stripThinkTags(resp.Content)
 			p.conversation = append(p.conversation, llm.Message{
 				Role:    "assistant",
-				Content: resp.Content,
+				Content: content,
 			})
-			return resp.Content, nil
+			return content, nil
 		}
 
 		p.conversation = append(p.conversation, llm.Message{
@@ -459,12 +469,13 @@ func (p *Pipeline) generateResponse(userInput string) (string, error) {
 		return "", err
 	}
 
+	content := stripThinkTags(finalResp.Content)
 	p.conversation = append(p.conversation, llm.Message{
 		Role:    "assistant",
-		Content: finalResp.Content,
+		Content: content,
 	})
 
-	return finalResp.Content, nil
+	return content, nil
 }
 
 func (p *Pipeline) executeTool(tc llm.ToolCall) string {
